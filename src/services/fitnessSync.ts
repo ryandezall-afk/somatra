@@ -22,7 +22,6 @@ import {
   deduplicateVideosByYoutubeId,
   deriveUploadsPlaylistId,
   fetchCreatorUploadsFromYouTube,
-  filterCuratedPoolVideos,
   filterValidWorkoutVideos,
   STARTER_YOUTUBE_CATALOG,
 } from './youtubeCatalog';
@@ -229,46 +228,12 @@ export async function fetchSupabaseFitnessCatalog(): Promise<FitnessVideo[] | nu
 }
 
 /**
- * Upserts public YouTube video metadata into Supabase `fitness_videos` (YouTube ToS compliant:
- * stores only official video IDs and public metadata).
+ * Shared `fitness_videos` catalog is read-only for authenticated clients via RLS;
+ * writes are performed server-side by the `youtube-proxy` and `sync-followed-creators`
+ * Edge Functions using `service_role`.
  */
-export async function upsertFitnessVideosToSupabase(videos: FitnessVideo[]): Promise<boolean> {
-  if (videos.length === 0) return false;
-  const supabase = getEcosystemClient();
-  if (!supabase) return false;
-  const session = await getSession();
-  if (!session?.user?.id) return false;
-
-  const unique = filterCuratedPoolVideos(deduplicateVideosByYoutubeId(videos)).filter((v) =>
-    /^[a-zA-Z0-9_-]{6,20}$/.test(v.youtubeVideoId)
-  );
-  if (unique.length === 0) return false;
-
-  const { error } = await supabase.from('fitness_videos').upsert(
-    unique.map((v) => ({
-      youtube_video_id: v.youtubeVideoId,
-      title: v.title,
-      thumbnail_url: v.thumbnailUrl,
-      duration_sec: Math.max(60, Math.round(v.durationSec || 1200)),
-      channel_title: v.channelTitle,
-      channel_id: v.channelId || null,
-      category: v.category,
-      difficulty: v.difficulty,
-      equipment: v.equipment,
-      muscle_focus: v.muscleFocus,
-      estimated_calories: Math.max(0, Math.round(v.estimatedCalories || 200)),
-      tags: v.tags,
-      metadata: {
-        description: v.description?.slice(0, 500) ?? '',
-      },
-    })),
-    { onConflict: 'youtube_video_id' }
-  );
-
-  if (error) {
-    console.warn('[SomatraSync] Failed to upsert fitness_videos:', error.message);
-  }
-  return !error;
+export async function upsertFitnessVideosToSupabase(_videos: FitnessVideo[]): Promise<boolean> {
+  return false;
 }
 
 export async function fetchWorkoutLogsFromSupabase(): Promise<WorkoutLogEntry[] | null> {
@@ -995,27 +960,13 @@ export async function getCachedCreatorFromSupabase(
   };
 }
 
-export async function saveCreatorCacheToSupabase(entry: CreatorCacheEntry): Promise<boolean> {
-  const supabase = getEcosystemClient();
-  if (!supabase) return false;
-  const session = await getSession();
-  if (!session) return false;
-
-  const { error } = await supabase.from('youtube_creator_cache').upsert(
-    {
-      channel_id: entry.channelId,
-      channel_title: entry.channelTitle,
-      uploads_playlist_id: entry.uploadsPlaylistId ?? deriveUploadsPlaylistId(entry.channelId),
-      thumbnail_url: entry.thumbnailUrl ?? entry.videos[0]?.thumbnailUrl ?? null,
-      video_ids: entry.videos.map((v) => v.youtubeVideoId),
-      videos_json: entry.videos,
-      next_page_token: entry.nextPageToken,
-      synced_at: entry.syncedAt,
-    },
-    { onConflict: 'channel_id' }
-  );
-
-  return !error;
+/**
+ * Shared `youtube_creator_cache` is read-only for authenticated clients via RLS;
+ * cache writes are performed server-side by `youtube-proxy` / `sync-followed-creators`
+ * using `service_role`.
+ */
+export async function saveCreatorCacheToSupabase(_entry: CreatorCacheEntry): Promise<boolean> {
+  return false;
 }
 
 /**
@@ -1063,12 +1014,14 @@ export async function loadCreatorProfileVideos(
     }
   }
 
-  // 2. Fetch live from YouTube (playlistItems.list preferred -> search fallback)
+  // 2. Fetch live from YouTube via `youtube-proxy` Edge Function (persists cache & catalog via service_role)
   try {
     const live = await fetchCreatorUploadsFromYouTube(channelId, {
       channelTitle,
       pageToken,
       maxResults: 50,
+      existingVideos: options?.existingVideos,
+      persistCache: true,
     });
 
     if (live.videos.length > 0) {
@@ -1088,8 +1041,6 @@ export async function loadCreatorProfileVideos(
       };
 
       saveCreatorCacheToLocal(entry);
-      void saveCreatorCacheToSupabase(entry);
-      void upsertFitnessVideosToSupabase(live.videos);
       return entry;
     }
   } catch {

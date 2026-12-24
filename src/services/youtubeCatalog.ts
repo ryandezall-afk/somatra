@@ -1,5 +1,5 @@
 import type { FitnessVideo, WorkoutCategory, WorkoutDifficulty } from '../types/somatra';
-import { nativeFetch } from '../lib/nativeFetch';
+import { getEcosystemClient, getSession } from '../lib/ecosystem';
 import { computeEstimatedCalories } from './workoutMetrics';
 
 /**
@@ -687,16 +687,39 @@ export function buildOfficialYouTubeEmbedUrl(
 }
 
 /**
- * Optional YouTube Data API v3 metadata sync service.
+ * Returns true when an authenticated Supabase session is available to invoke
+ * the server-side `youtube-proxy` Edge Function.
+ */
+export async function isYouTubeProxyAvailable(): Promise<boolean> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  return Boolean(session?.access_token);
+}
+
+async function invokeYouTubeProxy<T>(body: Record<string, unknown>): Promise<T | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const session = await getSession();
+  if (!session?.access_token) return null;
+
+  const { data, error } = await supabase.functions.invoke<T>('youtube-proxy', { body });
+  if (error) {
+    throw new Error(error.message || 'YouTube proxy request failed');
+  }
+  return data ?? null;
+}
+
+/**
+ * YouTube Data API v3 metadata sync service (via `youtube-proxy` Edge Function).
  * Hydrates official video titles, thumbnails, channel titles, and ISO durations
- * for up to 50 video IDs in a single 1-unit batch call.
+ * for up to 50 video IDs in a single 1-unit server-side batch call.
  */
 export async function fetchYouTubeDataApiMetadata(
   youtubeVideoIds: string[],
-  explicitApiKey?: string
+  options?: { persistToCatalog?: boolean }
 ): Promise<Partial<FitnessVideo>[]> {
-  const apiKey = getYouTubeApiKey(explicitApiKey);
-  if (!apiKey || youtubeVideoIds.length === 0) {
+  if (youtubeVideoIds.length === 0) {
     return [];
   }
 
@@ -710,45 +733,13 @@ export async function fetchYouTubeDataApiMetadata(
 
   if (cleanIds.length === 0) return [];
 
-  const url = new URL('https://www.googleapis.com/youtube/v3/videos');
-  url.searchParams.set('part', 'snippet,contentDetails,status');
-  url.searchParams.set('id', cleanIds.join(','));
-  url.searchParams.set('key', apiKey);
+  const payload = await invokeYouTubeProxy<{ items?: Partial<FitnessVideo>[] }>({
+    action: 'metadata',
+    videoIds: cleanIds,
+    persistToCatalog: Boolean(options?.persistToCatalog),
+  });
 
-  const response = await nativeFetch(url.toString());
-  if (!response.ok) {
-    throw new Error(`YouTube Data API v3 returned HTTP ${response.status}`);
-  }
-
-  const payload = (await response.json()) as {
-    items?: Array<{
-      id: string;
-      snippet?: {
-        title?: string;
-        channelTitle?: string;
-        channelId?: string;
-        description?: string;
-        thumbnails?: { high?: { url?: string }; medium?: { url?: string } };
-      };
-      contentDetails?: { duration?: string };
-      status?: { embeddable?: boolean };
-    }>;
-  };
-
-  return (payload.items ?? [])
-    .filter((item) => item.status?.embeddable !== false)
-    .map((item) => ({
-      youtubeVideoId: item.id,
-      title: item.snippet?.title ?? 'Workout Video',
-      channelTitle: item.snippet?.channelTitle ?? 'YouTube Creator',
-      channelId: item.snippet?.channelId ?? '',
-      description: item.snippet?.description ?? '',
-      thumbnailUrl:
-        item.snippet?.thumbnails?.high?.url ??
-        item.snippet?.thumbnails?.medium?.url ??
-        `https://i.ytimg.com/vi/${item.id}/hqdefault.jpg`,
-      durationSec: parseIso8601DurationToSec(item.contentDetails?.duration ?? 'PT20M'),
-    }));
+  return Array.isArray(payload?.items) ? payload.items : [];
 }
 
 export function formatDurationLabel(durationSec: number): string {
@@ -760,11 +751,6 @@ export function formatClockTimer(totalSec: number): string {
   const mins = Math.floor(totalSec / 60);
   const secs = Math.floor(totalSec % 60);
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
-
-export function getYouTubeApiKey(explicitApiKey?: string): string {
-  const staticVal = import.meta.env && import.meta.env.VITE_YOUTUBE_API_KEY;
-  return explicitApiKey?.trim() || (typeof staticVal === 'string' ? staticVal.trim() : '');
 }
 
 /**
@@ -836,7 +822,7 @@ export function hasConflictingCategoryTitle(
   return false;
 }
 
-function normalizeHydratedVideos(
+export function normalizeHydratedVideos(
   hydrated: Partial<FitnessVideo>[],
   fallbackIds: string[],
   forcedCategory?: WorkoutCategory | 'All',
@@ -1202,7 +1188,8 @@ export function capChannelConcentration(
 }
 
 /**
- * Live YouTube Data API v3 search for embeddable fitness workouts.
+ * Live YouTube Data API v3 search for embeddable fitness workouts via the
+ * authenticated `youtube-proxy` Supabase Edge Function.
  * Defaults to 50 results, supports `pageToken` pagination, and returns `{ videos, nextPageToken }`.
  */
 export async function searchYouTubeWorkouts(
@@ -1214,71 +1201,34 @@ export async function searchYouTubeWorkouts(
     category?: WorkoutCategory | 'All';
     videoDuration?: YouTubeVideoDurationParam;
     maxDurationMin?: number | null;
-    explicitApiKey?: string;
+    persistToCatalog?: boolean;
   }
 ): Promise<YouTubeSearchPageResult> {
-  const apiKey = getYouTubeApiKey(options?.explicitApiKey);
   const trimmed = query.trim();
-  if (!apiKey || (!trimmed && !options?.channelId)) {
+  if (!trimmed && !options?.channelId) {
     return { videos: [], nextPageToken: null };
   }
 
   const maxResults = Math.min(50, Math.max(1, options?.maxResults ?? 50));
-  const searchUrl = new URL('https://www.googleapis.com/youtube/v3/search');
-  searchUrl.searchParams.set('part', 'snippet');
-  searchUrl.searchParams.set('type', 'video');
-  searchUrl.searchParams.set('videoEmbeddable', 'true');
-  searchUrl.searchParams.set('maxResults', String(maxResults));
-  if (trimmed) {
-    const finalQuery = buildTightenedYouTubeSearchQuery(trimmed, options?.category);
-    searchUrl.searchParams.set('q', finalQuery);
-  }
-  if (options?.channelId) {
-    searchUrl.searchParams.set('channelId', options.channelId);
-    searchUrl.searchParams.set('order', 'date');
-  } else {
-    const durationParam =
-      options?.videoDuration ??
-      resolveYouTubeVideoDuration(trimmed, options?.category, options?.maxDurationMin);
-    if (durationParam && durationParam !== 'any') {
-      searchUrl.searchParams.set('videoDuration', durationParam);
-    }
-  }
-  if (options?.pageToken) {
-    searchUrl.searchParams.set('pageToken', options.pageToken);
-  }
-  searchUrl.searchParams.set('key', apiKey);
+  const payload = await invokeYouTubeProxy<YouTubeSearchPageResult>({
+    action: 'search',
+    query: trimmed,
+    maxResults,
+    channelId: options?.channelId,
+    pageToken: options?.pageToken,
+    category: options?.category,
+    videoDuration: options?.videoDuration,
+    maxDurationMin: options?.maxDurationMin ?? null,
+    persistToCatalog: Boolean(options?.persistToCatalog),
+  });
 
-  const res = await nativeFetch(searchUrl.toString());
-  if (!res.ok) {
-    throw new Error(`YouTube Search API returned HTTP ${res.status}`);
-  }
-
-  const data = (await res.json()) as {
-    nextPageToken?: string;
-    items?: Array<{ id?: { videoId?: string } }>;
-  };
-
-  const videoIds = (data.items ?? [])
-    .map((item) => item.id?.videoId)
-    .filter((id): id is string => Boolean(id));
-
-  if (videoIds.length === 0) {
+  if (!payload) {
     return { videos: [], nextPageToken: null };
   }
 
-  // Hydrate exact durations & high-res metadata in one 1-unit batch call (up to 50 IDs)
-  const hydrated = await fetchYouTubeDataApiMetadata(videoIds, apiKey);
-  const filtered = filterValidWorkoutVideos(
-    deduplicateVideosByYoutubeId(
-      normalizeHydratedVideos(hydrated, videoIds, options?.category, 'yt-live', 'YouTube Live')
-    )
-  );
-  const videos = options?.channelId ? filtered : capChannelConcentration(filtered, 3, 15);
-
   return {
-    videos,
-    nextPageToken: data.nextPageToken ?? null,
+    videos: Array.isArray(payload.videos) ? payload.videos : [],
+    nextPageToken: payload.nextPageToken ?? null,
   };
 }
 
@@ -1295,9 +1245,10 @@ export function deriveUploadsPlaylistId(channelId: string): string | null {
 }
 
 /**
- * Quota-efficient Creator Uploads fetch:
+ * Quota-efficient Creator Uploads fetch via the `youtube-proxy` Edge Function:
  * 1. Prefers `playlistItems.list` on `UU...` Uploads playlist (1 quota unit for 50 videos) + `videos.list` hydration (1 unit).
  * 2. Falls back to `search` with `channelId` if `channelId` doesn't start with `UC` or `playlistItems.list` fails.
+ * 3. Persists `youtube_creator_cache` and `fitness_videos` server-side via `service_role`.
  */
 export async function fetchCreatorUploadsFromYouTube(
   channelId: string,
@@ -1305,67 +1256,32 @@ export async function fetchCreatorUploadsFromYouTube(
     channelTitle?: string;
     pageToken?: string;
     maxResults?: number;
-    explicitApiKey?: string;
+    existingVideos?: FitnessVideo[];
+    persistCache?: boolean;
   }
 ): Promise<YouTubeSearchPageResult & { uploadsPlaylistId: string | null }> {
-  const apiKey = getYouTubeApiKey(options?.explicitApiKey);
   const uploadsPlaylistId = deriveUploadsPlaylistId(channelId);
-  if (!apiKey) {
+  const maxResults = Math.min(50, Math.max(1, options?.maxResults ?? 50));
+
+  const payload = await invokeYouTubeProxy<
+    YouTubeSearchPageResult & { uploadsPlaylistId?: string | null }
+  >({
+    action: 'creator_uploads',
+    channelId,
+    channelTitle: options?.channelTitle,
+    pageToken: options?.pageToken,
+    maxResults,
+    existingVideos: options?.existingVideos,
+    persistCache: options?.persistCache ?? true,
+  });
+
+  if (!payload) {
     return { videos: [], nextPageToken: null, uploadsPlaylistId };
   }
 
-  const maxResults = Math.min(50, Math.max(1, options?.maxResults ?? 50));
-
-  if (uploadsPlaylistId) {
-    try {
-      const plUrl = new URL('https://www.googleapis.com/youtube/v3/playlistItems');
-      plUrl.searchParams.set('part', 'contentDetails');
-      plUrl.searchParams.set('playlistId', uploadsPlaylistId);
-      plUrl.searchParams.set('maxResults', String(maxResults));
-      if (options?.pageToken) {
-        plUrl.searchParams.set('pageToken', options.pageToken);
-      }
-      plUrl.searchParams.set('key', apiKey);
-
-      const res = await nativeFetch(plUrl.toString());
-      if (res.ok) {
-        const data = (await res.json()) as {
-          nextPageToken?: string;
-          items?: Array<{ contentDetails?: { videoId?: string } }>;
-        };
-        const videoIds = (data.items ?? [])
-          .map((item) => item.contentDetails?.videoId)
-          .filter((id): id is string => Boolean(id));
-
-        if (videoIds.length > 0) {
-          const hydrated = await fetchYouTubeDataApiMetadata(videoIds, apiKey);
-          const videos = filterValidWorkoutVideos(
-            deduplicateVideosByYoutubeId(
-              normalizeHydratedVideos(hydrated, videoIds, 'All', 'yt-creator', 'Creator Upload')
-            )
-          );
-          return {
-            videos,
-            nextPageToken: data.nextPageToken ?? null,
-            uploadsPlaylistId,
-          };
-        }
-      }
-    } catch {
-      // Fall through to search fallback below
-    }
-  }
-
-  // Fallback to search with channelId
-  const fallback = await searchYouTubeWorkouts(options?.channelTitle ?? 'workout', {
-    channelId: channelId.startsWith('UC') ? channelId : undefined,
-    pageToken: options?.pageToken,
-    maxResults,
-    explicitApiKey: apiKey,
-  });
-
   return {
-    ...fallback,
-    uploadsPlaylistId,
+    videos: Array.isArray(payload.videos) ? payload.videos : [],
+    nextPageToken: payload.nextPageToken ?? null,
+    uploadsPlaylistId: payload.uploadsPlaylistId ?? uploadsPlaylistId,
   };
 }

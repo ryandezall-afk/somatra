@@ -43,7 +43,7 @@ import {
   getCachedYouTubeSearch,
   getDailyCategoryQuery,
   getLocalDateKey,
-  getYouTubeApiKey,
+  isYouTubeProxyAvailable,
   normalizeEquipmentTag,
   searchYouTubeWorkouts,
   setCachedYouTubeSearch,
@@ -58,7 +58,6 @@ import {
 import {
   CREATOR_CACHE_TTL_DAYS,
   loadCreatorProfileVideos,
-  upsertFitnessVideosToSupabase,
 } from '../services/fitnessSync';
 import { WEARABLE_PROVIDERS_CATALOG } from '../services/wearableAdapter';
 import type {
@@ -1027,8 +1026,7 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
     const effectiveQuery = trimmed || getDailyCategoryQuery(activeCategory, todayKey);
 
     const runFetch = async () => {
-      const apiKey = getYouTubeApiKey();
-      if (!apiKey) {
+      if (!(await isYouTubeProxyAvailable())) {
         setUsingFallback(true);
         setLiveVideos([]);
         setNextPageToken(null);
@@ -1066,6 +1064,7 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
           maxResults: 50,
           category: activeCategory,
           maxDurationMin: shortDurationParam ? (filters.maxDurationMin ?? 15) : null,
+          persistToCatalog: shouldAutoUpsertCategorySearch(rawQuery, activeCategory),
         });
         if (cancelled) return;
 
@@ -1080,10 +1079,6 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
           setLiveVideos(shuffled);
           setNextPageToken(res.nextPageToken);
           mergeVideos(res.videos);
-          // Quietly grow the shared fitness_videos pool ONLY from structured category tabs (never raw free-text searches)
-          if (shouldAutoUpsertCategorySearch(rawQuery, activeCategory)) {
-            void upsertFitnessVideosToSupabase(res.videos);
-          }
         } else {
           setUsingFallback(true);
           setLiveVideos([]);
@@ -1143,6 +1138,7 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
         category: activeCategory,
         maxDurationMin: shortDurationParam ? (filters.maxDurationMin ?? 15) : null,
         pageToken: nextPageToken,
+        persistToCatalog: shouldAutoUpsertCategorySearch(rawQuery, activeCategory),
       });
       const combined = deduplicateVideosByYoutubeId([...liveVideos, ...res.videos]);
       setLiveVideos(combined);
@@ -1158,9 +1154,6 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
       );
       if (res.videos.length > 0) {
         mergeVideos(res.videos);
-        if (shouldAutoUpsertCategorySearch(rawQuery, activeCategory)) {
-          void upsertFitnessVideosToSupabase(res.videos);
-        }
       }
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Could not load more workouts.');
@@ -1966,7 +1959,7 @@ export const Screen25CreatorProfile: React.FC = () => {
         <div className="rounded-3xl somatra-card p-10 text-center">
           <p className="text-sm font-bold text-white">No embeddable uploads found for this creator.</p>
           <p className="mt-1 text-xs text-slate-400">
-            Tap Refresh Uploads or ensure `VITE_YOUTUBE_API_KEY` is configured in `.env.local`.
+            Tap Refresh Uploads or sign in to sync live creator uploads.
           </p>
         </div>
       ) : (
