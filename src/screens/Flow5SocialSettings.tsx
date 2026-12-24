@@ -1560,7 +1560,7 @@ export const Screen20SettingsPro: React.FC = () => {
               >
                 Manage Subscription
               </a>
-              {!isNativePurchasesPlatform() && (
+              {import.meta.env.DEV && !isNativePurchasesPlatform() && (
                 <TactileButton
                   type="button"
                   onClick={() => setLocalProSubscriptionFlag(false)}

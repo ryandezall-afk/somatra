@@ -7,6 +7,7 @@ import {
 } from '../lib/ecosystem';
 import {
   resolveEntitlement,
+  resolveOfferingMetadata,
   setLocalProSubscriptionFlag,
 } from './entitlement';
 
@@ -41,4 +42,20 @@ test('useEntitlement / resolveEntitlement automatically bypasses Pro paywall in 
   const subscribed = resolveEntitlement('pro');
   assert.equal(subscribed.granted, true);
   assert.equal(subscribed.reason, 'pro_subscription');
+});
+
+test('resolveOfferingMetadata falls back to launch defaults and honors remote RevenueCat overrides', () => {
+  const defaults = resolveOfferingMetadata(undefined);
+  assert.equal(defaults.annualBadge, 'LAUNCH PRICE · SAVE 37%');
+  assert.equal(
+    defaults.paywallSubtitle,
+    'Early-access rate — lock in your launch price for life.'
+  );
+
+  const remote = resolveOfferingMetadata({
+    annual_badge: 'BEST VALUE',
+    paywall_subtitle: 'Unlock full recovery analytics.',
+  });
+  assert.equal(remote.annualBadge, 'BEST VALUE');
+  assert.equal(remote.paywallSubtitle, 'Unlock full recovery analytics.');
 });

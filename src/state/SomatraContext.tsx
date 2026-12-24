@@ -61,12 +61,14 @@ import {
 } from '../services/liveMetricsService';
 import {
   configureRevenueCat,
+  DEFAULT_OFFERING_METADATA,
   DEFAULT_WEB_OFFERINGS,
   fetchRevenueCatOfferings,
   purchaseRevenueCatPackage,
   restoreRevenueCatPurchases,
   useEntitlement,
   type PurchaseActionResult,
+  type SomatraOfferingMetadata,
   type SomatraOfferingPackage,
 } from '../services/entitlement';
 import {
@@ -409,6 +411,7 @@ export interface SomatraContextValue {
   // Somatra Pro & RevenueCat Billing
   isPro: boolean;
   proOfferings: SomatraOfferingPackage[];
+  proOfferingMetadata: SomatraOfferingMetadata;
   proPaywallOpen: boolean;
   proPaywallFeatureLabel: string | null;
   openProPaywall: (featureLabel?: string) => void;
@@ -634,6 +637,9 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [bleHrState, setBleHrState] = useState<BleHrState>(() => bleHrManager.getState());
   const isPro = useEntitlement('pro');
   const [proOfferings, setProOfferings] = useState<SomatraOfferingPackage[]>(DEFAULT_WEB_OFFERINGS);
+  const [proOfferingMetadata, setProOfferingMetadata] = useState<SomatraOfferingMetadata>(
+    DEFAULT_OFFERING_METADATA
+  );
   const [proPaywallOpen, setProPaywallOpen] = useState<boolean>(false);
   const [proPaywallFeatureLabel, setProPaywallFeatureLabel] = useState<string | null>(null);
 
@@ -1157,9 +1163,10 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [session?.user?.id]);
 
   const fetchOfferings = useCallback(async (): Promise<SomatraOfferingPackage[]> => {
-    const pkgs = await fetchRevenueCatOfferings();
-    setProOfferings(pkgs);
-    return pkgs;
+    const res = await fetchRevenueCatOfferings();
+    setProOfferings(res.packages);
+    setProOfferingMetadata(res.metadata);
+    return res.packages;
   }, []);
 
   const openProPaywall = useCallback(
@@ -2480,6 +2487,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     disconnectBleHrSensor,
     isPro,
     proOfferings,
+    proOfferingMetadata,
     proPaywallOpen,
     proPaywallFeatureLabel,
     openProPaywall,

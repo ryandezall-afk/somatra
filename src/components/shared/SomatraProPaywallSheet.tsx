@@ -49,6 +49,7 @@ export const SomatraProPaywallSheet: React.FC = () => {
     proPaywallFeatureLabel,
     closeProPaywall,
     proOfferings,
+    proOfferingMetadata,
     purchasePro,
     restorePurchases,
   } = useSomatra();
@@ -175,13 +176,12 @@ export const SomatraProPaywallSheet: React.FC = () => {
                   {proPaywallFeatureLabel ? (
                     <p className="mt-1.5 text-xs font-medium text-slate-300">
                       Upgrade to unlock{' '}
-                      <span className="font-bold text-white">{proPaywallFeatureLabel}</span> plus
-                      every Pro diagnostic tool.
+                      <span className="font-bold text-white">{proPaywallFeatureLabel}</span> —{' '}
+                      {proOfferingMetadata.paywallSubtitle}
                     </p>
                   ) : (
-                    <p className="mt-1.5 text-xs text-slate-400">
-                      Guided YouTube workouts, freestyle GPS tracking, manual sleep logs, leagues &amp;
-                      achievements remain 100% free forever.
+                    <p className="mt-1.5 text-xs text-slate-300">
+                      {proOfferingMetadata.paywallSubtitle}
                     </p>
                   )}
                 </div>
@@ -223,9 +223,9 @@ export const SomatraProPaywallSheet: React.FC = () => {
                           : 'border-white/10 bg-[#11141B] hover:border-white/25'
                       }`}
                     >
-                      {isAnnual && pkg.savingsBadge && (
+                      {isAnnual && (pkg.savingsBadge || proOfferingMetadata.annualBadge) && (
                         <span className="absolute -top-2.5 left-4 rounded-full bg-[#EF233C] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white shadow-sm">
-                          {pkg.savingsBadge}
+                          {pkg.savingsBadge || proOfferingMetadata.annualBadge}
                         </span>
                       )}
 
@@ -292,14 +292,14 @@ export const SomatraProPaywallSheet: React.FC = () => {
                   )}
                 </TactileButton>
 
-                {!isNative && (
+                {import.meta.env.DEV && !isNative && (
                   <button
                     type="button"
                     onClick={handleWebPreviewUnlock}
                     className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-2 text-xs font-bold text-slate-300 transition hover:bg-white/[0.08] hover:text-white"
                   >
                     <Sparkles className="h-3.5 w-3.5 text-[#EF233C]" />
-                    Preview Pro Unlock (Web Dev Mode)
+                    Unlock Pro (Local Dev)
                   </button>
                 )}
               </div>

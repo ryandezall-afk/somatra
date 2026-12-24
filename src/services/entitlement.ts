@@ -39,6 +39,21 @@ export interface PurchaseActionResult {
   message?: string;
 }
 
+export interface SomatraOfferingMetadata {
+  annualBadge: string;
+  paywallSubtitle: string;
+}
+
+export interface SomatraOfferingsResult {
+  packages: SomatraOfferingPackage[];
+  metadata: SomatraOfferingMetadata;
+}
+
+export const DEFAULT_OFFERING_METADATA: SomatraOfferingMetadata = {
+  annualBadge: 'LAUNCH PRICE · SAVE 37%',
+  paywallSubtitle: 'Early-access rate — lock in your launch price for life.',
+};
+
 export const DEFAULT_WEB_OFFERINGS: SomatraOfferingPackage[] = [
   {
     identifier: '$rc_annual',
@@ -47,7 +62,7 @@ export const DEFAULT_WEB_OFFERINGS: SomatraOfferingPackage[] = [
     priceString: '$59.99',
     periodLabel: '/yr',
     monthlyEquivalentString: '$4.99/mo · billed annually',
-    savingsBadge: 'SAVE 37% · BEST VALUE',
+    savingsBadge: DEFAULT_OFFERING_METADATA.annualBadge,
     trialCopy: '7-day free trial, cancel anytime',
   },
   {
@@ -59,6 +74,20 @@ export const DEFAULT_WEB_OFFERINGS: SomatraOfferingPackage[] = [
     monthlyEquivalentString: 'Flexible monthly billing · cancel anytime',
   },
 ];
+
+export function resolveOfferingMetadata(
+  rawMetadata?: Record<string, unknown> | null
+): SomatraOfferingMetadata {
+  const annualBadge =
+    typeof rawMetadata?.annual_badge === 'string' && rawMetadata.annual_badge.trim()
+      ? rawMetadata.annual_badge.trim()
+      : DEFAULT_OFFERING_METADATA.annualBadge;
+  const paywallSubtitle =
+    typeof rawMetadata?.paywall_subtitle === 'string' && rawMetadata.paywall_subtitle.trim()
+      ? rawMetadata.paywall_subtitle.trim()
+      : DEFAULT_OFFERING_METADATA.paywallSubtitle;
+  return { annualBadge, paywallSubtitle };
+}
 
 const proListeners = new Set<() => void>();
 let nativeProEntitlementActive = false;
@@ -183,12 +212,15 @@ export async function refreshRevenueCatProStatus(): Promise<boolean> {
 }
 
 /**
- * Loads live Monthly & Annual packages from RevenueCat on Android/iOS,
- * or returns clean display defaults (`$59.99/yr`, `$7.99/mo`) on Web preview.
+ * Loads live Monthly & Annual packages plus remote Offering metadata from RevenueCat on Android/iOS,
+ * or returns clean display defaults (`$59.99/yr`, `$7.99/mo`) when offerings have not loaded yet.
  */
-export async function fetchRevenueCatOfferings(): Promise<SomatraOfferingPackage[]> {
+export async function fetchRevenueCatOfferings(): Promise<SomatraOfferingsResult> {
   if (!isNativePurchasesPlatform() || !readRevenueCatApiKey()) {
-    return DEFAULT_WEB_OFFERINGS;
+    return {
+      packages: DEFAULT_WEB_OFFERINGS,
+      metadata: DEFAULT_OFFERING_METADATA,
+    };
   }
 
   try {
@@ -198,7 +230,16 @@ export async function fetchRevenueCatOfferings(): Promise<SomatraOfferingPackage
     const { Purchases } = await import('@revenuecat/purchases-capacitor');
     const offerings = await Purchases.getOfferings();
     const current = offerings.current;
-    if (!current) return DEFAULT_WEB_OFFERINGS;
+    if (!current) {
+      return {
+        packages: DEFAULT_WEB_OFFERINGS,
+        metadata: DEFAULT_OFFERING_METADATA,
+      };
+    }
+
+    const metadata = resolveOfferingMetadata(
+      (current as { metadata?: Record<string, unknown> }).metadata
+    );
 
     const mapped: SomatraOfferingPackage[] = [];
     const nextCache = new Map<string, PurchasesPackage>();
@@ -224,7 +265,7 @@ export async function fetchRevenueCatOfferings(): Promise<SomatraOfferingPackage
         priceString: annualPkg.product.priceString,
         periodLabel: '/yr',
         monthlyEquivalentString: `${currencySymbol}${monthlyEq}/mo · billed annually`,
-        savingsBadge: 'SAVE 37% · BEST VALUE',
+        savingsBadge: metadata.annualBadge,
         trialCopy: '7-day free trial, cancel anytime',
         rawPackage: annualPkg,
       });
@@ -253,19 +294,27 @@ export async function fetchRevenueCatOfferings(): Promise<SomatraOfferingPackage
 
     if (mapped.length > 0) {
       cachedNativePackages = nextCache;
-      return mapped;
+      return { packages: mapped, metadata };
     }
 
-    return DEFAULT_WEB_OFFERINGS;
+    return {
+      packages: DEFAULT_WEB_OFFERINGS.map((p) =>
+        p.packageType === 'annual' ? { ...p, savingsBadge: metadata.annualBadge } : p
+      ),
+      metadata,
+    };
   } catch (err) {
     console.warn('[RevenueCat] getOfferings failed, using display defaults:', err);
-    return DEFAULT_WEB_OFFERINGS;
+    return {
+      packages: DEFAULT_WEB_OFFERINGS,
+      metadata: DEFAULT_OFFERING_METADATA,
+    };
   }
 }
 
 /**
  * Triggers the native Google Play / App Store billing sheet via RevenueCat.
- * On Web preview, returns a clean message without crashing.
+ * On Web, returns clean user-facing copy without crashing.
  */
 export async function purchaseRevenueCatPackage(
   packageIdentifier: string
@@ -274,8 +323,7 @@ export async function purchaseRevenueCatPackage(
     return {
       success: false,
       isPro: resolveEntitlement('pro').granted,
-      message:
-        'Native Google Play Billing runs inside the Android app. On Web, use Preview Pro in Settings to test Pro features.',
+      message: 'Subscriptions are available in the Somatra mobile app.',
     };
   }
 
@@ -291,7 +339,7 @@ export async function purchaseRevenueCatPackage(
       return {
         success: false,
         isPro: resolveEntitlement('pro').granted,
-        message: 'Selected subscription plan is not yet configured in Google Play.',
+        message: 'This subscription plan is temporarily unavailable. Please try again shortly.',
       };
     }
 
@@ -329,7 +377,7 @@ export async function restoreRevenueCatPurchases(): Promise<PurchaseActionResult
       isPro: currentPro,
       message: currentPro
         ? 'Somatra Pro is already active.'
-        : 'Restore Purchases is available inside the Android app via Google Play.',
+        : 'Restore Purchases is available in the Somatra mobile app.',
     };
   }
 
