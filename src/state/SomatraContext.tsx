@@ -1,0 +1,2333 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
+import type {
+  ActiveWorkoutSession,
+  CuratedDailySession,
+  DailyWellnessSnapshot,
+  FitnessGoalId,
+  FitnessVideo,
+  FollowedCreator,
+  HealthSubTabId,
+  HealthVitalsSnapshot,
+  HrZoneDistribution,
+  ManualSleepLog,
+  PrimaryTabId,
+  SavedWorkoutPlaylist,
+  ScreenId,
+  SensorCapabilityKey,
+  SessionDetailTarget,
+  SleepSessionTelemetry,
+  SleepTag,
+  WearableProviderId,
+  WorkoutCategory,
+  WorkoutEffortLevel,
+  WorkoutLogEntry,
+} from '../types/somatra';
+import {
+  applyCustomSupabaseConfig,
+  getCustomSupabaseConfig,
+  getSession,
+  handleAuthCallbackFromUrl,
+  initSomatraEcosystem,
+  onAuthStateChange,
+  resetToOfficialCloud,
+  signOut as ecosystemSignOut,
+  type CustomSupabaseConfig,
+  type Session,
+} from '../lib/ecosystem';
+import {
+  createWearableProvider,
+  WEARABLE_PROVIDERS_CATALOG,
+} from '../services/wearableAdapter';
+import {
+  deleteLocalWorkoutLogMeta,
+  deleteSavedPlaylistFromSupabase,
+  deleteWorkoutLogFromSupabase,
+  fetchDailyWellnessFromSupabase,
+  fetchFollowedCreatorsFromSupabase,
+  fetchLatestHealthVitalsFromSupabase,
+  fetchLatestWearableSleepFromSupabase,
+  fetchManualSleepLogFromSupabase,
+  fetchManualSleepLogsFromSupabase,
+  fetchWearableSleepSessionsFromSupabase,
+  fetchPlatformCuratedSessionsFromSupabase,
+  fetchSavedPlaylistsFromSupabase,
+  fetchSupabaseFitnessCatalog,
+  fetchWorkoutLogsFromSupabase,
+  followCreatorInSupabase,
+  getLocalDailyWellness,
+  getLocalFollowedCreators,
+  getLocalManualSleepLog,
+  getLocalManualSleepLogs,
+  getLocalSavedPlaylists,
+  loadCreatorProfileVideos,
+  rekeyLocalWorkoutLogMeta,
+  saveLocalDailyWellness,
+  saveLocalFollowedCreators,
+  saveLocalManualSleepLog,
+  saveLocalManualSleepLogs,
+  saveLocalSavedPlaylists,
+  saveLocalWorkoutLogMeta,
+  syncCuratedSessionsToSupabase,
+  syncDailyWellnessToSupabase,
+  syncManualSleepLogToSupabase,
+  syncSavedPlaylistToSupabase,
+  syncWorkoutLogToSupabase,
+  unfollowCreatorInSupabase,
+  updateWorkoutLogRpeInSupabase,
+  upsertFitnessVideosToSupabase,
+} from '../services/fitnessSync';
+import {
+  getLocalDateKey,
+  STARTER_YOUTUBE_CATALOG,
+  type WorkoutFilterCriteria,
+} from '../services/youtubeCatalog';
+import { generateDailyCuratedSessions } from '../services/curatedSessions';
+import {
+  computeEstimatedCalories,
+  computeHrZoneDistribution,
+  deriveEffortFromHrZone,
+  EFFORT_LEVEL_META,
+  RESTING_MEDITATION_KCAL_PER_MIN,
+} from '../services/workoutMetrics';
+import {
+  buildLocalFriendsLeaderboard,
+  buildLocalLeagueCohort,
+  computeCappedWorkoutXpTotals,
+  DAILY_WORKOUT_XP_CAP,
+  evaluateLocalAchievements,
+  fetchAchievementsFromSupabase,
+  fetchFriendRequestsFromSupabase,
+  fetchFriendsLeaderboardFromSupabase,
+  fetchGamificationProfileFromSupabase,
+  fetchLeagueLeaderboardFromSupabase,
+  getCurrentWeekStartUtc,
+  getLocalDemoFriends,
+  getLocalDemoRequests,
+  getOrCreateLocalFriendCode,
+  respondToFriendRequest,
+  sendFriendRequest,
+  type AchievementItem,
+  type AthleteSearchResult,
+  type FriendRequestItem,
+  type GamificationProfile,
+  type LeaderboardMember,
+  type LeagueCohortSnapshot,
+  type LeagueTierId,
+} from '../services/gamificationService';
+
+export const SCREEN_ORDER: ScreenId[] = [
+  '01_welcome',
+  '02_goals',
+  '03_pairing',
+  '04_baseline',
+  '05_home',
+  '06_explore',
+  '07_search',
+  '08_detail',
+  '09_player',
+  '10_pause_overlay',
+  '11_summary',
+  '12_quick_log',
+  '13_calendar',
+  '14_performance',
+  '15_recovery_strain',
+  '16_records',
+  '17_playlists',
+  '18_challenges',
+  '19_profile_wearables',
+  '20_settings_pro',
+  '21_sleep_overview',
+  '22_sleep_review',
+  '23_vitals_hub',
+  '24_daily_wellness',
+  '25_creator_profile',
+  '26_session_detail',
+  '27_track',
+];
+
+export const SCREEN_METADATA: Record<
+  ScreenId,
+  { number: string; title: string; flow: string; primaryTab?: PrimaryTabId }
+> = {
+  '01_welcome': { number: '01', title: 'Welcome & Ecosystem Login', flow: 'Flow 1 · Onboarding' },
+  '02_goals': { number: '02', title: 'Fitness & Health Goals', flow: 'Flow 1 · Onboarding' },
+  '03_pairing': { number: '03', title: 'Wearable Pairing Hub', flow: 'Flow 1 · Onboarding' },
+  '04_baseline': { number: '04', title: 'Baseline & Permissions', flow: 'Flow 1 · Onboarding' },
+  '05_home': { number: '05', title: 'Home Dashboard', flow: 'Flow 2 · Discovery', primaryTab: 'home' },
+  '06_explore': { number: '06', title: 'Explore & Categorized Library', flow: 'Flow 2 · Discovery', primaryTab: 'explore' },
+  '07_search': { number: '07', title: 'Search & Channel Directory', flow: 'Flow 2 · Discovery', primaryTab: 'explore' },
+  '08_detail': { number: '08', title: 'Workout Detail & Preview', flow: 'Flow 2 · Discovery', primaryTab: 'explore' },
+  '09_player': { number: '09', title: 'Active YouTube Player', flow: 'Flow 3 · Active Workout' },
+  '10_pause_overlay': { number: '10', title: 'Pause / Rest & Quick-Swap', flow: 'Flow 3 · Active Workout' },
+  '11_summary': { number: '11', title: 'Post-Workout Celebration', flow: 'Flow 3 · Active Workout' },
+  '12_quick_log': { number: '12', title: 'Manual / Quick Log Sheet', flow: 'Flow 3 · Active Workout', primaryTab: 'home' },
+  '13_calendar': { number: '13', title: 'Training Calendar & History', flow: 'Health · Training', primaryTab: 'health' },
+  '14_performance': { number: '14', title: 'Training Load & HR Trends', flow: 'Health · Training', primaryTab: 'health' },
+  '15_recovery_strain': { number: '15', title: 'Recovery & Strain Balance', flow: 'Health · Training', primaryTab: 'health' },
+  '16_records': { number: '16', title: 'Personal Records & Milestones', flow: 'Health · Training', primaryTab: 'health' },
+  '17_playlists': { number: '17', title: 'Saved Workouts & Sessions', flow: 'Flow 2 · Workouts & Library', primaryTab: 'explore' },
+  '18_challenges': { number: '18', title: 'Challenges & Community Streaks', flow: 'Profile · Athlete Hub', primaryTab: 'profile' },
+  '19_profile_wearables': { number: '19', title: 'Athlete Hub & Profile', flow: 'Profile · Athlete Hub', primaryTab: 'profile' },
+  '20_settings_pro': { number: '20', title: 'Settings, Wearables & Pro', flow: 'Profile · Settings', primaryTab: 'profile' },
+  '21_sleep_overview': { number: '21', title: 'Health Hub (Sleep · Vitals · Training)', flow: 'Health Hub', primaryTab: 'health' },
+  '22_sleep_review': { number: '22', title: 'In-Depth Sleep Review', flow: 'Health · Sleep', primaryTab: 'health' },
+  '23_vitals_hub': { number: '23', title: 'Complete Health Vitals Hub', flow: 'Health · Vitals', primaryTab: 'health' },
+  '24_daily_wellness': { number: '24', title: 'Daily Wellness, Steps & Alerts', flow: 'Health · Vitals', primaryTab: 'health' },
+  '25_creator_profile': { number: '25', title: 'Creator Profile & Uploads', flow: 'Flow 2 · Discovery', primaryTab: 'explore' },
+  '26_session_detail': { number: '26', title: 'Session Detail', flow: 'Flow 2 · Workouts & Library', primaryTab: 'explore' },
+  '27_track': { number: '27', title: 'Track Freestyle Activity', flow: 'Track · Freestyle', primaryTab: 'track' },
+};
+
+function toLogVideoItem(v: FitnessVideo) {
+  return {
+    youtubeVideoId: v.youtubeVideoId,
+    title: v.title,
+    thumbnailUrl: v.thumbnailUrl,
+    channelTitle: v.channelTitle,
+    durationSec: v.durationSec,
+    category: v.category,
+  };
+}
+
+function findStarterVideo(youtubeVideoId: string) {
+  const found = STARTER_YOUTUBE_CATALOG.find((v) => v.youtubeVideoId === youtubeVideoId);
+  return found ? toLogVideoItem(found) : undefined;
+}
+
+function createInitialWorkoutLogs(): WorkoutLogEntry[] {
+  const now = Date.now();
+  const dayMs = 86_400_000;
+  const vStrength = findStarterVideo('gC_L9qAHVJ8');
+  const vYoga = findStarterVideo('v7AYKMP6rOE');
+  const vHiit = findStarterVideo('ml6cT4AZdqI');
+  const vCardio = findStarterVideo('IT94xC35u6k');
+  const vMobility = findStarterVideo('sTANio_2E0Q');
+
+  return [
+    {
+      id: 'log-freestyle-walk',
+      workoutTitle: 'Walk (Freestyle)',
+      category: 'Cardio',
+      source: 'wearable',
+      sourceType: 'freestyle',
+      activityType: 'walk',
+      startedAt: new Date(now - 3 * 3_600_000 - 2652 * 1000).toISOString(),
+      durationSec: 2652,
+      caloriesBurned: 214,
+      avgHr: 118,
+      maxHr: 134,
+      hrZones: { z1: 36, z2: 52, z3: 12, z4: 0, z5: 0 },
+      rpe: 4,
+      wearableProvider: 'apple_watch',
+      notes: 'Brisk recovery walk around the neighborhood.',
+      completedAt: new Date(now - 3 * 3_600_000).toISOString(),
+    },
+    {
+      id: 'log-1',
+      youtubeVideoId: 'gC_L9qAHVJ8',
+      workoutTitle: '35-Minute Dumbbell Hypertrophy — Upper & Posterior Chain',
+      category: 'Strength',
+      source: 'youtube',
+      sourceType: 'youtube',
+      videos: vStrength ? [vStrength] : undefined,
+      startedAt: new Date(now - 1 * dayMs - 2100 * 1000).toISOString(),
+      durationSec: 2100,
+      caloriesBurned: 388,
+      avgHr: 144,
+      maxHr: 171,
+      hrZones: { z1: 8, z2: 22, z3: 38, z4: 24, z5: 8 },
+      rpe: 8,
+      wearableProvider: 'apple_watch',
+      notes: 'Felt strong on RDL supersets.',
+      completedAt: new Date(now - 1 * dayMs).toISOString(),
+    },
+    {
+      id: 'log-2',
+      youtubeVideoId: 'v7AYKMP6rOE',
+      workoutTitle: 'Morning Reset Stack (2 videos)',
+      category: 'Yoga',
+      source: 'youtube',
+      sourceType: 'session',
+      sessionId: 'pl-recovery',
+      sessionName: 'Morning Reset Stack',
+      videos: [vYoga, vMobility].filter((v): v is NonNullable<typeof v> => Boolean(v)),
+      startedAt: new Date(now - 2 * dayMs - 2220 * 1000).toISOString(),
+      durationSec: 2220,
+      caloriesBurned: 206,
+      avgHr: 102,
+      maxHr: 119,
+      hrZones: { z1: 52, z2: 38, z3: 10, z4: 0, z5: 0 },
+      rpe: 3,
+      wearableProvider: 'oura',
+      completedAt: new Date(now - 2 * dayMs).toISOString(),
+    },
+    {
+      id: 'log-3',
+      youtubeVideoId: 'ml6cT4AZdqI',
+      workoutTitle: '30-Minute Full Body HIIT Sweat — No Equipment Igniter',
+      category: 'HIIT',
+      source: 'youtube',
+      sourceType: 'youtube',
+      videos: vHiit ? [vHiit] : undefined,
+      startedAt: new Date(now - 3 * dayMs - 1800 * 1000).toISOString(),
+      durationSec: 1800,
+      caloriesBurned: 356,
+      avgHr: 156,
+      maxHr: 183,
+      hrZones: { z1: 6, z2: 14, z3: 28, z4: 36, z5: 16 },
+      rpe: 9,
+      wearableProvider: 'apple_watch',
+      completedAt: new Date(now - 3 * dayMs).toISOString(),
+    },
+    {
+      id: 'log-4',
+      youtubeVideoId: 'IT94xC35u6k',
+      workoutTitle: '25-Minute Athletic Cardio Conditioning — Zone 2 to Zone 4',
+      category: 'Cardio',
+      source: 'youtube',
+      sourceType: 'youtube',
+      videos: vCardio ? [vCardio] : undefined,
+      startedAt: new Date(now - 5 * dayMs - 1500 * 1000).toISOString(),
+      durationSec: 1500,
+      caloriesBurned: 302,
+      avgHr: 141,
+      maxHr: 164,
+      hrZones: { z1: 10, z2: 34, z3: 36, z4: 16, z5: 4 },
+      rpe: 7,
+      wearableProvider: 'fitbit',
+      completedAt: new Date(now - 5 * dayMs).toISOString(),
+    },
+  ];
+}
+
+const INITIAL_PLAYLISTS: SavedWorkoutPlaylist[] = [
+  {
+    id: 'pl-favorites',
+    name: 'Saved Favorites',
+    description: 'Quick-access workouts synced across your Power of Simple devices.',
+    isFavorites: true,
+    youtubeVideoIds: ['ml6cT4AZdqI', 'gC_L9qAHVJ8', 'v7AYKMP6rOE'],
+    updatedAt: new Date().toISOString(),
+  },
+  {
+    id: 'pl-recovery',
+    name: 'Low-HRV Active Recovery Stack',
+    description: 'Parasympathetic yoga & thoracic mobility flows for red/amber readiness days.',
+    youtubeVideoIds: ['v7AYKMP6rOE', 'sTANio_2E0Q', 'L_xrDAtykMI'],
+    updatedAt: new Date().toISOString(),
+  },
+  {
+    id: 'pl-strength-hiit',
+    name: 'Peak Readiness Igniters',
+    description: 'High-output strength & VO2 max sessions when Sleep Score exceeds 85.',
+    youtubeVideoIds: ['gC_L9qAHVJ8', 'ml6cT4AZdqI', '2pLT-olgUJs'],
+    updatedAt: new Date().toISOString(),
+  },
+];
+
+export interface SomatraContextValue {
+  // Navigation
+  currentScreen: ScreenId;
+  navDirection: number;
+  activePrimaryTab: PrimaryTabId;
+  healthSubTab: HealthSubTabId;
+  setHealthSubTab: (tab: HealthSubTabId) => void;
+  navigateTo: (screen: ScreenId) => void;
+  selectPrimaryTab: (tab: PrimaryTabId) => void;
+  isQuickLogSheetOpen: boolean;
+  setQuickLogSheetOpen: (open: boolean) => void;
+  isCustomServerSheetOpen: boolean;
+  setCustomServerSheetOpen: (open: boolean) => void;
+  isDevMode: boolean;
+  setDevMode: (enabled: boolean) => void;
+
+  // Ecosystem Auth & Server
+  session: Session | null;
+  accountEmail: string | null;
+  isDemoMode: boolean;
+  enterDemoMode: (skipToHome?: boolean) => void;
+  customServerConfig: CustomSupabaseConfig;
+  updateCustomServer: (config: CustomSupabaseConfig) => Promise<void>;
+  switchToOfficialCloud: () => Promise<void>;
+  signOutAccount: () => Promise<void>;
+
+  // Onboarding
+  selectedGoals: FitnessGoalId[];
+  toggleGoal: (goal: FitnessGoalId) => void;
+  hasCompletedOnboarding: boolean;
+  completeOnboarding: () => void;
+
+  // Wearables & Telemetry
+  activeWearableId: WearableProviderId;
+  setActiveWearableId: (id: WearableProviderId) => void;
+  isWearableConnected: boolean;
+  hasTelemetry: boolean;
+  connectWearable: (id?: WearableProviderId) => void;
+  disconnectWearable: () => void;
+  hasSensor: (capability: SensorCapabilityKey) => boolean;
+  sleepTelemetry: SleepSessionTelemetry | null;
+  wearableSleepSessions: Record<string, SleepSessionTelemetry>;
+  manualSleepLog: ManualSleepLog | null;
+  manualSleepLogs: Record<string, ManualSleepLog>;
+  saveManualSleepLog: (input: {
+    sessionDate?: string;
+    bedtime: string;
+    wakeTime: string;
+    subjectiveRating: 1 | 2 | 3 | 4 | 5;
+    tags?: SleepTag[];
+  }) => void;
+  vitalsTelemetry: HealthVitalsSnapshot | null;
+  dailyWellness: DailyWellnessSnapshot | null;
+  addHydrationMl: (deltaMl: number) => void;
+  addMindfulMinutes: (deltaMin: number) => void;
+  setManualSteps: (steps: number) => void;
+  setManualWeightKg: (weightKg: number | null) => void;
+
+  // Catalog, Search, Creators & Playlists
+  videos: FitnessVideo[];
+  mergeVideos: (incoming: FitnessVideo[]) => void;
+  filters: WorkoutFilterCriteria;
+  setFilters: React.Dispatch<React.SetStateAction<WorkoutFilterCriteria>>;
+  selectedVideo: FitnessVideo;
+  openWorkoutDetail: (video: FitnessVideo) => void;
+  playlists: SavedWorkoutPlaylist[];
+  editingPlaylistId: string | null;
+  setEditingPlaylistId: (id: string | null) => void;
+  favoriteVideoIds: string[];
+  toggleFavoriteVideo: (youtubeVideoId: string, video?: FitnessVideo) => void;
+  createPlaylist: (
+    name: string,
+    description: string,
+    initialVideoIds?: string | string[]
+  ) => SavedWorkoutPlaylist | null;
+  updatePlaylist: (
+    id: string,
+    patch: { name?: string; description?: string; youtubeVideoIds?: string[] }
+  ) => void;
+  deletePlaylist: (id: string) => void;
+  addVideoToPlaylist: (playlistId: string, video: FitnessVideo) => void;
+  removeVideoFromPlaylist: (playlistId: string, youtubeVideoId: string) => void;
+  reorderPlaylistVideo: (playlistId: string, fromIndex: number, toIndex: number) => void;
+  saveCuratedSessionToLibrary: (
+    curated: CuratedDailySession,
+    openInEditor?: boolean
+  ) => SavedWorkoutPlaylist;
+  todayPlatformSessions: CuratedDailySession[];
+  platformSessions: CuratedDailySession[];
+  activeSessionDetail: SessionDetailTarget | null;
+  sessionDetailReturnScreen: ScreenId;
+  sessionDetailEditOnOpen: boolean;
+  setSessionDetailEditOnOpen: (val: boolean) => void;
+  openPlatformSessionDetail: (curated: CuratedDailySession, returnTo?: ScreenId) => void;
+  openUserSessionDetail: (
+    playlistId: string,
+    options?: { startInEditMode?: boolean; returnTo?: ScreenId }
+  ) => void;
+  duplicatePlatformSessionToUser: (
+    curated: CuratedDailySession,
+    openInEditMode?: boolean
+  ) => SavedWorkoutPlaylist;
+  addToSessionVideo: FitnessVideo | null;
+  openAddToSessionSheet: (video: FitnessVideo) => void;
+  closeAddToSessionSheet: () => void;
+
+  // Followed Creators & Creator Profile
+  followedCreators: FollowedCreator[];
+  isFollowingCreator: (channelId: string) => boolean;
+  toggleFollowCreator: (creator: {
+    channelId: string;
+    channelTitle: string;
+    thumbnailUrl?: string;
+  }) => void;
+  activeCreator: { channelId: string; channelTitle: string } | null;
+  openCreatorProfile: (channelId: string, channelTitle: string) => void;
+
+  // Active Workout Streaming & Logs
+  activeWorkout: ActiveWorkoutSession | null;
+  lastCompletedSummary: WorkoutLogEntry | null;
+  startWorkout: (video: FitnessVideo) => void;
+  startSessionQueue: (
+    videos: FitnessVideo[],
+    sessionName?: string,
+    startIndex?: number,
+    sessionId?: string
+  ) => void;
+  advanceToNextInQueue: () => void;
+  previousInQueue: () => void;
+  jumpToQueueIndex: (index: number) => void;
+  toggleWorkoutPlay: () => void;
+  openPauseOverlay: () => void;
+  closePauseOverlay: () => void;
+  minimizeWorkout: () => void;
+  restoreMinimizedWorkout: () => void;
+  setWorkoutFullscreen: (fullscreen: boolean) => void;
+  setWorkoutEffortLevel: (level: WorkoutEffortLevel) => void;
+  restartActiveWorkout: () => void;
+  finishActiveWorkout: (rpe?: number) => void;
+  updateLastCompletedRpe: (rpe: number) => void;
+  closeActiveWorkout: () => void;
+  workoutLogs: WorkoutLogEntry[];
+  deleteWorkoutLog: (id: string) => void;
+  pendingTrackLaunch: { activityId: string; autoStart: boolean } | null;
+  launchFreestyleTrack: (activityId: string, autoStart?: boolean) => void;
+  clearPendingTrackLaunch: () => void;
+  addManualWorkoutLog: (input: {
+    workoutTitle: string;
+    category: WorkoutCategory;
+    durationMin: number;
+    caloriesBurned: number;
+    avgHr?: number | null;
+    rpe: number;
+    notes?: string;
+  }) => void;
+  logFreestyleWorkout: (input: {
+    workoutTitle: string;
+    category: WorkoutCategory;
+    activityType?: string;
+    startedAt?: string;
+    durationSec: number;
+    caloriesBurned: number;
+    avgHr: number | null;
+    maxHr: number | null;
+    hrZones: HrZoneDistribution | null;
+    rpe?: number;
+    notes?: string;
+  }) => WorkoutLogEntry;
+  streakDays: number;
+
+  // Gamification, Leagues, Friends & Achievements
+  gamificationProfile: GamificationProfile;
+  leagueCohort: LeagueCohortSnapshot;
+  friendsLeaderboard: LeaderboardMember[];
+  achievements: AchievementItem[];
+  friendRequests: FriendRequestItem[];
+  isGamificationLoading: boolean;
+  refreshGamification: () => Promise<void>;
+  sendFriendInvite: (target: AthleteSearchResult) => Promise<{ ok: boolean; message: string }>;
+  respondToFriendInvite: (request: FriendRequestItem, action: 'accept' | 'decline') => Promise<boolean>;
+}
+
+function toLocalDateKey(isoStr: string): string {
+  const parsed = new Date(isoStr);
+  return Number.isNaN(parsed.getTime()) ? isoStr.slice(0, 10) : getLocalDateKey(parsed);
+}
+
+const SomatraContext = createContext<SomatraContextValue | null>(null);
+
+export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [currentScreen, setCurrentScreen] = useState<ScreenId>('01_welcome');
+  const [navDirection, setNavDirection] = useState<number>(1);
+  const [healthSubTab, setHealthSubTab] = useState<HealthSubTabId>('sleep');
+  const [isQuickLogSheetOpen, setQuickLogSheetOpen] = useState(false);
+  const [isCustomServerSheetOpen, setCustomServerSheetOpen] = useState(false);
+  const [isDevMode, setIsDevModeState] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('dev') === '1') return true;
+      if (params.get('dev') === '0') return false;
+      return window.localStorage.getItem('somatra_dev_mode') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const setDevMode = useCallback((enabled: boolean) => {
+    setIsDevModeState(enabled);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem('somatra_dev_mode', enabled ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }, []);
+
+  // Auth & Custom Server
+  const [session, setSession] = useState<Session | null>(null);
+  const [isDemoMode, setIsDemoMode] = useState<boolean>(true);
+  const [customServerConfig, setCustomServerConfig] = useState<CustomSupabaseConfig>(() =>
+    getCustomSupabaseConfig()
+  );
+
+  // Onboarding
+  const [selectedGoals, setSelectedGoals] = useState<FitnessGoalId[]>([
+    'strength',
+    'better_sleep',
+    'heart_health',
+  ]);
+  const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState<boolean>(false);
+
+  // Wearable & Telemetry
+  const [activeWearableId, setActiveWearableIdState] = useState<WearableProviderId>('apple_watch');
+  const [isWearableConnected, setIsWearableConnected] = useState<boolean>(false);
+  const [sleepTelemetry, setSleepTelemetry] = useState<SleepSessionTelemetry | null>(null);
+  const [wearableSleepSessions, setWearableSleepSessions] = useState<
+    Record<string, SleepSessionTelemetry>
+  >({});
+  const [manualSleepLog, setManualSleepLog] = useState<ManualSleepLog | null>(() =>
+    getLocalManualSleepLog()
+  );
+  const [manualSleepLogs, setManualSleepLogs] = useState<Record<string, ManualSleepLog>>(() =>
+    getLocalManualSleepLogs()
+  );
+  const [vitalsTelemetry, setVitalsTelemetry] = useState<HealthVitalsSnapshot | null>(null);
+  const [dailyWellness, setDailyWellness] = useState<DailyWellnessSnapshot | null>(null);
+
+  // Strict rule: simulated wearable telemetry is ONLY active in Demo Mode or when a wearable is explicitly connected
+  const hasTelemetry = isDemoMode || isWearableConnected;
+
+  // Catalog & Filters
+  const [videos, setVideos] = useState<FitnessVideo[]>(STARTER_YOUTUBE_CATALOG);
+  const [filters, setFilters] = useState<WorkoutFilterCriteria>({
+    query: '',
+    category: 'All',
+    contentType: 'all',
+    difficulty: 'All',
+    maxDurationMin: null,
+    lengthRange: 'any',
+    equipment: 'All',
+    channelTitle: 'All',
+  });
+  const [selectedVideo, setSelectedVideo] = useState<FitnessVideo>(STARTER_YOUTUBE_CATALOG[0]);
+  const [playlists, setPlaylists] = useState<SavedWorkoutPlaylist[]>(() => {
+    const saved = getLocalSavedPlaylists();
+    return saved && saved.length > 0 ? saved : INITIAL_PLAYLISTS;
+  });
+  const [editingPlaylistId, setEditingPlaylistId] = useState<string | null>(null);
+  const [remotePlatformSessions, setRemotePlatformSessions] = useState<CuratedDailySession[]>([]);
+  const [activeSessionDetail, setActiveSessionDetail] = useState<SessionDetailTarget | null>(null);
+  const [sessionDetailReturnScreen, setSessionDetailReturnScreen] = useState<ScreenId>('05_home');
+  const [sessionDetailEditOnOpen, setSessionDetailEditOnOpen] = useState<boolean>(false);
+  const [addToSessionVideo, setAddToSessionVideo] = useState<FitnessVideo | null>(null);
+  const [followedCreators, setFollowedCreators] = useState<FollowedCreator[]>(() =>
+    getLocalFollowedCreators()
+  );
+  const [activeCreator, setActiveCreator] = useState<{
+    channelId: string;
+    channelTitle: string;
+  } | null>(null);
+
+  // Active Workout & Logs
+  const [activeWorkout, setActiveWorkout] = useState<ActiveWorkoutSession | null>(null);
+  const [workoutLogs, setWorkoutLogs] = useState<WorkoutLogEntry[]>(createInitialWorkoutLogs);
+  const [lastCompletedSummary, setLastCompletedSummary] = useState<WorkoutLogEntry | null>(
+    () => createInitialWorkoutLogs()[0]
+  );
+  const [pendingTrackLaunch, setPendingTrackLaunch] = useState<{
+    activityId: string;
+    autoStart: boolean;
+  } | null>(null);
+
+  // Helper to create a clean blank DailyWellnessSnapshot for real users without a wearable
+  const createBlankDailyWellness = useCallback((dateKey: string): DailyWellnessSnapshot => {
+    return {
+      wellnessDate: dateKey,
+      steps: 0,
+      stepGoal: 10000,
+      distanceKm: 0,
+      activeCalories: 0,
+      hydrationMl: 0,
+      hydrationGoalMl: 2500,
+      mindfulMinutes: 0,
+      mindfulGoalMin: 15,
+      weightKg: null,
+      hrAlerts: [],
+    };
+  }, []);
+
+  // Hydrate authenticated user's real data from Supabase (never fake stats!)
+  const hydrateAuthenticatedUserData = useCallback(() => {
+    const todayKey = getLocalDateKey();
+    setIsDemoMode(false);
+    setIsWearableConnected(false);
+    setSleepTelemetry(null);
+    setWearableSleepSessions({});
+    setVitalsTelemetry(null);
+    setWorkoutLogs([]);
+    setLastCompletedSummary(null);
+    setDailyWellness(getLocalDailyWellness(todayKey) ?? createBlankDailyWellness(todayKey));
+
+    void fetchSupabaseFitnessCatalog().then((remoteVideos) => {
+      if (remoteVideos && remoteVideos.length > 0) {
+        setVideos((prev) => {
+          const seen = new Set(remoteVideos.map((v) => v.youtubeVideoId));
+          return [...remoteVideos, ...prev.filter((v) => !seen.has(v.youtubeVideoId))];
+        });
+      }
+      void fetchPlatformCuratedSessionsFromSupabase(remoteVideos ?? []).then((remoteSessions) => {
+        if (remoteSessions && remoteSessions.length > 0) {
+          setRemotePlatformSessions(remoteSessions);
+        }
+      });
+    });
+    void fetchSavedPlaylistsFromSupabase().then((remotePlaylists) => {
+      if (remotePlaylists && remotePlaylists.length > 0) {
+        setPlaylists(remotePlaylists);
+        saveLocalSavedPlaylists(remotePlaylists);
+      }
+    });
+    void fetchFollowedCreatorsFromSupabase().then((remoteCreators) => {
+      if (remoteCreators) {
+        setFollowedCreators(remoteCreators);
+        saveLocalFollowedCreators(remoteCreators);
+      }
+    });
+    void fetchWorkoutLogsFromSupabase().then((remoteLogs) => {
+      if (remoteLogs) {
+        setWorkoutLogs(remoteLogs);
+        setLastCompletedSummary(remoteLogs[0] ?? null);
+      }
+    });
+    void fetchDailyWellnessFromSupabase(todayKey).then((remoteWellness) => {
+      if (remoteWellness) {
+        setDailyWellness(remoteWellness);
+        saveLocalDailyWellness(remoteWellness);
+      }
+    });
+    void fetchManualSleepLogFromSupabase(todayKey).then((remoteSleep) => {
+      if (remoteSleep) {
+        setManualSleepLog(remoteSleep);
+        saveLocalManualSleepLog(remoteSleep);
+      }
+    });
+    void fetchManualSleepLogsFromSupabase(28).then((remoteLogs) => {
+      if (remoteLogs && Object.keys(remoteLogs).length > 0) {
+        setManualSleepLogs((prev) => {
+          const merged = { ...prev, ...remoteLogs };
+          saveLocalManualSleepLogs(merged);
+          return merged;
+        });
+      }
+    });
+    void fetchWearableSleepSessionsFromSupabase(28).then((remoteWearableMap) => {
+      if (remoteWearableMap && Object.keys(remoteWearableMap).length > 0) {
+        setWearableSleepSessions(remoteWearableMap);
+      }
+    });
+    void fetchLatestWearableSleepFromSupabase().then((remoteWearableSleep) => {
+      if (remoteWearableSleep) {
+        setSleepTelemetry(remoteWearableSleep);
+        setWearableSleepSessions((prev) => ({
+          ...prev,
+          [remoteWearableSleep.sessionDate]: remoteWearableSleep,
+        }));
+      }
+    });
+    void fetchLatestHealthVitalsFromSupabase().then((remoteVitals) => {
+      if (remoteVitals) {
+        setVitalsTelemetry(remoteVitals);
+      }
+    });
+  }, [createBlankDailyWellness]);
+
+  // Initialize @pos/ecosystem-core on mount
+  useEffect(() => {
+    initSomatraEcosystem();
+    void handleAuthCallbackFromUrl().then((res) => {
+      if (res.session) {
+        setSession(res.session);
+        hydrateAuthenticatedUserData();
+      }
+    });
+    void getSession().then((existing) => {
+      if (existing) {
+        setSession(existing);
+        hydrateAuthenticatedUserData();
+      }
+    });
+
+    const unsubscribe = onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+      if (nextSession) {
+        hydrateAuthenticatedUserData();
+      }
+    });
+
+    return () => unsubscribe();
+  }, [hydrateAuthenticatedUserData]);
+
+  // Refresh telemetry whenever Active Wearable or Demo/Connected mode changes.
+  // Strict separation: DemoWearableAdapter mock data is ONLY used in Demo Mode (`isDemoMode === true`).
+  // Signed-in users ONLY read real Supabase rows from `fitness_sleep_sessions` / `fitness_health_vitals`,
+  // and their real `dailyWellness` (steps, hydration, activeCalories) is never overwritten with demo numbers.
+  useEffect(() => {
+    let cancelled = false;
+    const todayKey = getLocalDateKey();
+
+    if (!hasTelemetry) {
+      setSleepTelemetry(null);
+      setWearableSleepSessions({});
+      setVitalsTelemetry(null);
+      setDailyWellness((prev) => prev ?? getLocalDailyWellness(todayKey) ?? createBlankDailyWellness(todayKey));
+      return;
+    }
+
+    if (!isDemoMode) {
+      void Promise.all([
+        fetchLatestWearableSleepFromSupabase(activeWearableId),
+        fetchWearableSleepSessionsFromSupabase(28, activeWearableId),
+        fetchLatestHealthVitalsFromSupabase(activeWearableId),
+      ]).then(([sleep, sleepMap, vitals]) => {
+        if (cancelled) return;
+        setSleepTelemetry(sleep);
+        setWearableSleepSessions(
+          sleepMap ?? (sleep ? { [sleep.sessionDate]: sleep } : {})
+        );
+        setVitalsTelemetry(vitals);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const provider = createWearableProvider(activeWearableId);
+
+    void Promise.all([
+      provider.fetchLatestSleep(),
+      provider.fetchLatestVitals(),
+      provider.fetchDailyWellness(),
+    ]).then(([sleep, vitals, wellness]) => {
+      if (cancelled) return;
+      setSleepTelemetry(sleep);
+      setWearableSleepSessions(sleep ? { [sleep.sessionDate]: sleep } : {});
+      setVitalsTelemetry(vitals);
+      setDailyWellness((prev) =>
+        prev
+          ? {
+              ...wellness,
+              hydrationMl: prev.hydrationMl,
+              mindfulMinutes: prev.mindfulMinutes,
+              weightKg: prev.weightKg ?? null,
+            }
+          : wellness
+      );
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWearableId, hasTelemetry, isDemoMode, createBlankDailyWellness]);
+
+  // Keep today's activeCalories in sync with real completed workouts for signed-in users
+  useEffect(() => {
+    if (isDemoMode) return;
+    const todayKey = getLocalDateKey();
+    const todayWorkoutKcal = workoutLogs
+      .filter((l) => toLocalDateKey(l.completedAt) === todayKey)
+      .reduce((acc, l) => acc + l.caloriesBurned, 0);
+
+    setDailyWellness((prev) => {
+      const base = prev ?? createBlankDailyWellness(todayKey);
+      if (base.activeCalories === todayWorkoutKcal) return base;
+      return { ...base, activeCalories: todayWorkoutKcal };
+    });
+  }, [workoutLogs, isDemoMode, createBlankDailyWellness]);
+
+  // Live Active Workout 1-second Telemetry Tick
+  useEffect(() => {
+    if (!activeWorkout || !activeWorkout.isPlaying || activeWorkout.isPauseOverlayOpen) {
+      return;
+    }
+    const provider = createWearableProvider(activeWearableId);
+    const intensity =
+      activeWorkout.video.category === 'HIIT'
+        ? 1.12
+        : activeWorkout.video.category === 'Cardio'
+          ? 1.05
+          : activeWorkout.video.category === 'Strength'
+            ? 0.98
+            : activeWorkout.video.category === 'Meditation'
+              ? 0.55
+              : 0.78;
+
+    const timer = globalThis.setInterval(() => {
+      setActiveWorkout((prev) => {
+        if (!prev || !prev.isPlaying || prev.isPauseOverlayOpen) return prev;
+        const nextElapsed = prev.elapsedSec + 1;
+        const nextVideoElapsed = prev.videoElapsedSec + 1;
+        const isMeditation = prev.video.category === 'Meditation';
+        const baseKcalPerSec = isMeditation
+          ? RESTING_MEDITATION_KCAL_PER_MIN / 60
+          : prev.video.estimatedCalories / Math.max(300, prev.video.durationSec);
+        const effortMultiplier = isMeditation
+          ? 1.0
+          : prev.effortLevel === 'Max'
+            ? 1.18
+            : prev.effortLevel === 'Hard'
+              ? 1.08
+              : prev.effortLevel === 'Easy'
+                ? 0.85
+                : 1.0;
+
+        if (!isDemoMode) {
+          const nextAccum = prev.accumulatedCalories + baseKcalPerSec * effortMultiplier;
+          return {
+            ...prev,
+            elapsedSec: nextElapsed,
+            videoElapsedSec: nextVideoElapsed,
+            liveHrBpm: null,
+            liveZone: null,
+            accumulatedCalories: nextAccum,
+            liveCalories: Math.round(nextAccum),
+          };
+        }
+
+        const sim = provider.simulateLiveWorkoutBpm(nextElapsed, intensity);
+        const bpm = sim.bpm ?? 124;
+        const { level: hrEffort, rpe: hrRpe } = deriveEffortFromHrZone(sim.zone);
+        const zoneMultiplier = isMeditation
+          ? 1.0
+          : sim.zone >= 5
+            ? 1.2
+            : sim.zone === 4
+              ? 1.1
+              : sim.zone === 3
+                ? 1.0
+                : sim.zone === 2
+                  ? 0.9
+                  : 0.78;
+        const nextAccum = prev.accumulatedCalories + baseKcalPerSec * zoneMultiplier;
+
+        return {
+          ...prev,
+          elapsedSec: nextElapsed,
+          videoElapsedSec: nextVideoElapsed,
+          liveHrBpm: bpm,
+          liveZone: sim.zone,
+          accumulatedCalories: nextAccum,
+          liveCalories: Math.round(nextAccum),
+          hrHistory: [...prev.hrHistory.slice(-119), bpm],
+          effortLevel: prev.hasUserSelectedEffort ? prev.effortLevel : hrEffort,
+          selectedRpe: prev.hasUserSelectedEffort ? prev.selectedRpe : hrRpe,
+        };
+      });
+    }, 1000);
+
+    return () => globalThis.clearInterval(timer);
+  }, [
+    activeWorkout?.isPlaying,
+    activeWorkout?.isPauseOverlayOpen,
+    activeWorkout?.video.id,
+    activeWearableId,
+    isDemoMode,
+  ]);
+
+  const navigateTo = useCallback(
+    (nextScreen: ScreenId) => {
+      if (nextScreen === '12_quick_log') {
+        setQuickLogSheetOpen(true);
+        return;
+      }
+      if (nextScreen === '10_pause_overlay') {
+        setActiveWorkout((prev) =>
+          prev
+            ? { ...prev, isPauseOverlayOpen: true, isPlaying: false, isMinimized: false }
+            : {
+                video: selectedVideo,
+                queue: [selectedVideo],
+                queueIndex: 0,
+                startedAtMs: Date.now(),
+                elapsedSec: 412,
+                videoElapsedSec: 412,
+                isPlaying: false,
+                isMinimized: false,
+                isFullscreen: false,
+                isPauseOverlayOpen: true,
+                liveHrBpm: hasTelemetry ? 146 : null,
+                liveZone: hasTelemetry ? 3 : null,
+                liveCalories: 118,
+                accumulatedCalories: 118,
+                hrHistory: hasTelemetry ? [118, 124, 131, 138, 142, 147, 149, 146] : [],
+                effortLevel: 'Moderate',
+                selectedRpe: 6,
+                hasUserSelectedEffort: false,
+              }
+        );
+        setCurrentScreen('09_player');
+        return;
+      }
+      // Map unified Health / legacy Analytics routes into the unified Health hub
+      let resolvedScreen = nextScreen;
+      if (nextScreen === '21_sleep_overview' || nextScreen === '22_sleep_review') {
+        setHealthSubTab('sleep');
+        resolvedScreen = '21_sleep_overview';
+      } else if (nextScreen === '23_vitals_hub' || nextScreen === '24_daily_wellness') {
+        setHealthSubTab('vitals');
+        resolvedScreen = '21_sleep_overview';
+      } else if (
+        nextScreen === '13_calendar' ||
+        nextScreen === '14_performance' ||
+        nextScreen === '15_recovery_strain' ||
+        nextScreen === '16_records'
+      ) {
+        setHealthSubTab('training');
+        resolvedScreen = '21_sleep_overview';
+      }
+
+      const prevIdx = SCREEN_ORDER.indexOf(currentScreen);
+      const nextIdx = SCREEN_ORDER.indexOf(resolvedScreen);
+      setNavDirection(nextIdx >= prevIdx ? 1 : -1);
+      setCurrentScreen(resolvedScreen);
+    },
+    [currentScreen, selectedVideo, hasTelemetry]
+  );
+
+  const activePrimaryTab: PrimaryTabId = useMemo(() => {
+    return SCREEN_METADATA[currentScreen]?.primaryTab ?? 'home';
+  }, [currentScreen]);
+
+  const selectPrimaryTab = useCallback(
+    (tab: PrimaryTabId) => {
+      const targetMap: Record<PrimaryTabId, ScreenId> = {
+        home: '05_home',
+        explore: '06_explore',
+        track: '27_track',
+        health: '21_sleep_overview',
+        profile: '19_profile_wearables',
+      };
+      if (tab === 'health') {
+        // Preserve current healthSubTab when tapping the Health tab directly
+        const prevIdx = SCREEN_ORDER.indexOf(currentScreen);
+        const nextIdx = SCREEN_ORDER.indexOf('21_sleep_overview');
+        setNavDirection(nextIdx >= prevIdx ? 1 : -1);
+        setCurrentScreen('21_sleep_overview');
+        return;
+      }
+      navigateTo(targetMap[tab]);
+    },
+    [currentScreen, navigateTo]
+  );
+
+  const enterDemoMode = useCallback(
+    (skipToHome = false) => {
+      setIsDemoMode(true);
+      if (skipToHome) {
+        setHasCompletedOnboarding(true);
+        navigateTo('05_home');
+      } else {
+        navigateTo('02_goals');
+      }
+    },
+    [navigateTo]
+  );
+
+  const updateCustomServer = useCallback(async (config: CustomSupabaseConfig) => {
+    await applyCustomSupabaseConfig(config);
+    setCustomServerConfig(getCustomSupabaseConfig());
+    setSession(null);
+  }, []);
+
+  const switchToOfficialCloud = useCallback(async () => {
+    await resetToOfficialCloud();
+    setCustomServerConfig(getCustomSupabaseConfig());
+    setSession(null);
+  }, []);
+
+  const signOutAccount = useCallback(async () => {
+    await ecosystemSignOut();
+    setSession(null);
+    setIsDemoMode(true);
+  }, []);
+
+  const toggleGoal = useCallback((goal: FitnessGoalId) => {
+    setSelectedGoals((prev) =>
+      prev.includes(goal)
+        ? prev.length > 1
+          ? prev.filter((g) => g !== goal)
+          : prev
+        : [...prev, goal]
+    );
+  }, []);
+
+  const completeOnboarding = useCallback(() => {
+    setHasCompletedOnboarding(true);
+    navigateTo('05_home');
+  }, [navigateTo]);
+
+  const setActiveWearableId = useCallback((id: WearableProviderId) => {
+    setActiveWearableIdState(id);
+  }, []);
+
+  const connectWearable = useCallback((id?: WearableProviderId) => {
+    if (id) setActiveWearableIdState(id);
+    setIsWearableConnected(true);
+  }, []);
+
+  const disconnectWearable = useCallback(() => {
+    setIsWearableConnected(false);
+  }, []);
+
+  const hasSensor = useCallback(
+    (capability: SensorCapabilityKey) => {
+      if (!hasTelemetry) return false;
+      return Boolean(WEARABLE_PROVIDERS_CATALOG[activeWearableId].capabilities[capability]);
+    },
+    [activeWearableId, hasTelemetry]
+  );
+
+  const addHydrationMl = useCallback(
+    (deltaMl: number) => {
+      const todayKey = getLocalDateKey();
+      setDailyWellness((prev) => {
+        const base = prev ?? createBlankDailyWellness(todayKey);
+        const updated: DailyWellnessSnapshot = {
+          ...base,
+          hydrationMl: Math.max(0, Math.min(6000, base.hydrationMl + deltaMl)),
+        };
+        saveLocalDailyWellness(updated);
+        void syncDailyWellnessToSupabase(updated);
+        return updated;
+      });
+    },
+    [createBlankDailyWellness]
+  );
+
+  const addMindfulMinutes = useCallback(
+    (deltaMin: number) => {
+      const todayKey = getLocalDateKey();
+      setDailyWellness((prev) => {
+        const base = prev ?? createBlankDailyWellness(todayKey);
+        const updated: DailyWellnessSnapshot = {
+          ...base,
+          mindfulMinutes: Math.max(0, base.mindfulMinutes + deltaMin),
+        };
+        saveLocalDailyWellness(updated);
+        void syncDailyWellnessToSupabase(updated);
+        return updated;
+      });
+    },
+    [createBlankDailyWellness]
+  );
+
+  const setManualSteps = useCallback(
+    (steps: number) => {
+      const cleanSteps = Math.max(0, Math.min(100000, Math.round(steps)));
+      const todayKey = getLocalDateKey();
+      setDailyWellness((prev) => {
+        const base = prev ?? createBlankDailyWellness(todayKey);
+        const updated: DailyWellnessSnapshot = {
+          ...base,
+          steps: cleanSteps,
+          distanceKm: Number((cleanSteps * 0.00076).toFixed(2)),
+        };
+        saveLocalDailyWellness(updated);
+        void syncDailyWellnessToSupabase(updated);
+        return updated;
+      });
+    },
+    [createBlankDailyWellness]
+  );
+
+  const setManualWeightKg = useCallback(
+    (weightKg: number | null) => {
+      const clean =
+        weightKg === null || Number.isNaN(weightKg)
+          ? null
+          : Math.max(20, Math.min(400, Number(weightKg.toFixed(1))));
+      const todayKey = getLocalDateKey();
+      setDailyWellness((prev) => {
+        const base = prev ?? createBlankDailyWellness(todayKey);
+        const updated: DailyWellnessSnapshot = {
+          ...base,
+          weightKg: clean,
+        };
+        saveLocalDailyWellness(updated);
+        void syncDailyWellnessToSupabase(updated);
+        return updated;
+      });
+    },
+    [createBlankDailyWellness]
+  );
+
+  const saveManualSleepLog = useCallback(
+    (input: {
+      sessionDate?: string;
+      bedtime: string;
+      wakeTime: string;
+      subjectiveRating: 1 | 2 | 3 | 4 | 5;
+      tags?: SleepTag[];
+    }) => {
+      const [bH, bM] = input.bedtime.split(':').map(Number);
+      const [wH, wM] = input.wakeTime.split(':').map(Number);
+      const bedMin = (Number.isFinite(bH) ? bH : 23) * 60 + (Number.isFinite(bM) ? bM : 0);
+      const wakeMin = (Number.isFinite(wH) ? wH : 7) * 60 + (Number.isFinite(wM) ? wM : 0);
+      const diff = wakeMin >= bedMin ? wakeMin - bedMin : 1440 - bedMin + wakeMin;
+      const totalDurationMin = Math.max(30, Math.min(960, diff));
+      const targetDate = input.sessionDate?.trim() || getLocalDateKey();
+
+      const entry: ManualSleepLog = {
+        sessionDate: targetDate,
+        bedtime: input.bedtime,
+        wakeTime: input.wakeTime,
+        totalDurationMin,
+        subjectiveRating: input.subjectiveRating,
+        tags: input.tags && input.tags.length > 0 ? input.tags : undefined,
+        updatedAt: new Date().toISOString(),
+      };
+      setManualSleepLog(entry);
+      setManualSleepLogs((prev) => {
+        const next = { ...prev, [targetDate]: entry };
+        saveLocalManualSleepLogs(next);
+        return next;
+      });
+      saveLocalManualSleepLog(entry);
+      void syncManualSleepLogToSupabase(entry);
+    },
+    []
+  );
+
+  const openWorkoutDetail = useCallback(
+    (video: FitnessVideo) => {
+      setSelectedVideo(video);
+      navigateTo('08_detail');
+    },
+    [navigateTo]
+  );
+
+  const mergeVideos = useCallback((incoming: FitnessVideo[]) => {
+    if (incoming.length === 0) return;
+    setVideos((prev) => {
+      const existingIds = new Set(prev.map((v) => v.youtubeVideoId));
+      const fresh = incoming.filter((v) => !existingIds.has(v.youtubeVideoId));
+      return fresh.length > 0 ? [...fresh, ...prev] : prev;
+    });
+  }, []);
+
+  const favoriteVideoIds = useMemo(() => {
+    const favList = playlists.find((p) => p.isFavorites);
+    return favList?.youtubeVideoIds ?? [];
+  }, [playlists]);
+
+  const toggleFavoriteVideo = useCallback(
+    (youtubeVideoId: string, videoObj?: FitnessVideo) => {
+      const targetVideo =
+        videoObj ?? videos.find((v) => v.youtubeVideoId === youtubeVideoId);
+      if (targetVideo) {
+        mergeVideos([targetVideo]);
+        void upsertFitnessVideosToSupabase([targetVideo]);
+      }
+
+      setPlaylists((prev) => {
+        const hasFav = prev.some((p) => p.isFavorites);
+        const base = hasFav
+          ? prev
+          : [
+              {
+                id: `pl-favorites-${Date.now()}`,
+                name: 'Saved Favorites',
+                description: 'Quick-access workouts synced across your devices.',
+                isFavorites: true,
+                youtubeVideoIds: [],
+                updatedAt: new Date().toISOString(),
+              },
+              ...prev,
+            ];
+        const next = base.map((pl) => {
+          if (!pl.isFavorites) return pl;
+          const exists = pl.youtubeVideoIds.includes(youtubeVideoId);
+          const updated: SavedWorkoutPlaylist = {
+            ...pl,
+            youtubeVideoIds: exists
+              ? pl.youtubeVideoIds.filter((id) => id !== youtubeVideoId)
+              : [youtubeVideoId, ...pl.youtubeVideoIds],
+            updatedAt: new Date().toISOString(),
+          };
+          void syncSavedPlaylistToSupabase(updated).then((remoteId) => {
+            if (remoteId && remoteId !== updated.id) {
+              setPlaylists((curr) => {
+                const patched = curr.map((item) =>
+                  item.id === updated.id ? { ...item, id: remoteId } : item
+                );
+                saveLocalSavedPlaylists(patched);
+                return patched;
+              });
+            }
+          });
+          return updated;
+        });
+        saveLocalSavedPlaylists(next);
+        return next;
+      });
+    },
+    [videos, mergeVideos]
+  );
+
+  const createPlaylist = useCallback(
+    (
+      name: string,
+      description: string,
+      initialVideoIds?: string | string[]
+    ): SavedWorkoutPlaylist | null => {
+      const trimmed = name.trim();
+      if (!trimmed) return null;
+      const ids = Array.isArray(initialVideoIds)
+        ? initialVideoIds
+        : initialVideoIds
+          ? [initialVideoIds]
+          : [];
+      const uniqueIds = Array.from(new Set(ids));
+
+      const newPl: SavedWorkoutPlaylist = {
+        id: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: trimmed,
+        description: description.trim() || 'Custom Somatra workout session',
+        youtubeVideoIds: uniqueIds,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const matchingVideos = videos.filter((v) => uniqueIds.includes(v.youtubeVideoId));
+      if (matchingVideos.length > 0) {
+        void upsertFitnessVideosToSupabase(matchingVideos);
+      }
+
+      setPlaylists((prev) => {
+        const next = [newPl, ...prev];
+        saveLocalSavedPlaylists(next);
+        return next;
+      });
+      void syncSavedPlaylistToSupabase(newPl).then((remoteId) => {
+        if (remoteId && remoteId !== newPl.id) {
+          setPlaylists((curr) => {
+            const patched = curr.map((item) =>
+              item.id === newPl.id ? { ...item, id: remoteId } : item
+            );
+            saveLocalSavedPlaylists(patched);
+            return patched;
+          });
+        }
+      });
+      return newPl;
+    },
+    [videos]
+  );
+
+  const updatePlaylist = useCallback(
+    (
+      id: string,
+      patch: { name?: string; description?: string; youtubeVideoIds?: string[] }
+    ) => {
+      setPlaylists((prev) => {
+        const next = prev.map((pl) => {
+          if (pl.id !== id) return pl;
+          const updated: SavedWorkoutPlaylist = {
+            ...pl,
+            name: patch.name !== undefined ? patch.name.trim() || pl.name : pl.name,
+            description:
+              patch.description !== undefined ? patch.description.trim() : pl.description,
+            youtubeVideoIds: patch.youtubeVideoIds ?? pl.youtubeVideoIds,
+            updatedAt: new Date().toISOString(),
+          };
+          void syncSavedPlaylistToSupabase(updated);
+          return updated;
+        });
+        saveLocalSavedPlaylists(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const deletePlaylist = useCallback((id: string) => {
+    setPlaylists((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (!target || target.isFavorites) return prev;
+      const next = prev.filter((p) => p.id !== id);
+      saveLocalSavedPlaylists(next);
+      return next;
+    });
+    void deleteSavedPlaylistFromSupabase(id);
+  }, []);
+
+  const addVideoToPlaylist = useCallback(
+    (playlistId: string, video: FitnessVideo) => {
+      mergeVideos([video]);
+      void upsertFitnessVideosToSupabase([video]);
+      setPlaylists((prev) => {
+        const next = prev.map((pl) => {
+          if (pl.id !== playlistId) return pl;
+          if (pl.youtubeVideoIds.includes(video.youtubeVideoId)) return pl;
+          const updated: SavedWorkoutPlaylist = {
+            ...pl,
+            youtubeVideoIds: [...pl.youtubeVideoIds, video.youtubeVideoId],
+            updatedAt: new Date().toISOString(),
+          };
+          void syncSavedPlaylistToSupabase(updated);
+          return updated;
+        });
+        saveLocalSavedPlaylists(next);
+        return next;
+      });
+    },
+    [mergeVideos]
+  );
+
+  const removeVideoFromPlaylist = useCallback((playlistId: string, youtubeVideoId: string) => {
+    setPlaylists((prev) => {
+      const next = prev.map((pl) => {
+        if (pl.id !== playlistId) return pl;
+        const updated: SavedWorkoutPlaylist = {
+          ...pl,
+          youtubeVideoIds: pl.youtubeVideoIds.filter((id) => id !== youtubeVideoId),
+          updatedAt: new Date().toISOString(),
+        };
+        void syncSavedPlaylistToSupabase(updated);
+        return updated;
+      });
+      saveLocalSavedPlaylists(next);
+      return next;
+    });
+  }, []);
+
+  const reorderPlaylistVideo = useCallback(
+    (playlistId: string, fromIndex: number, toIndex: number) => {
+      setPlaylists((prev) => {
+        const next = prev.map((pl) => {
+          if (pl.id !== playlistId) return pl;
+          if (
+            fromIndex < 0 ||
+            toIndex < 0 ||
+            fromIndex >= pl.youtubeVideoIds.length ||
+            toIndex >= pl.youtubeVideoIds.length ||
+            fromIndex === toIndex
+          ) {
+            return pl;
+          }
+          const copy = [...pl.youtubeVideoIds];
+          const [moved] = copy.splice(fromIndex, 1);
+          copy.splice(toIndex, 0, moved);
+          const updated: SavedWorkoutPlaylist = {
+            ...pl,
+            youtubeVideoIds: copy,
+            updatedAt: new Date().toISOString(),
+          };
+          void syncSavedPlaylistToSupabase(updated);
+          return updated;
+        });
+        saveLocalSavedPlaylists(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const todayKeyForSessions = getLocalDateKey();
+
+  const todayPlatformSessions = useMemo(
+    () => generateDailyCuratedSessions(todayKeyForSessions, videos),
+    [todayKeyForSessions, videos]
+  );
+
+  // Sync today's 5 platform curated sessions to Supabase when authenticated
+  useEffect(() => {
+    if (!session?.user?.id || todayPlatformSessions.length === 0) return;
+    void syncCuratedSessionsToSupabase(todayPlatformSessions);
+  }, [session?.user?.id, todayPlatformSessions]);
+
+  // Combined searchable platform curated sessions (today's 5 + any historical platform sessions from Supabase)
+  const platformSessions = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: CuratedDailySession[] = [];
+    for (const s of [...todayPlatformSessions, ...remotePlatformSessions]) {
+      const key = `${s.dateKey}:${s.category}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      combined.push(s);
+    }
+    return combined;
+  }, [todayPlatformSessions, remotePlatformSessions]);
+
+  const openPlatformSessionDetail = useCallback(
+    (curated: CuratedDailySession, returnTo?: ScreenId) => {
+      mergeVideos(curated.videos);
+      setActiveSessionDetail({ kind: 'platform', session: curated });
+      setSessionDetailEditOnOpen(false);
+      setSessionDetailReturnScreen(returnTo ?? currentScreen);
+      navigateTo('26_session_detail');
+    },
+    [mergeVideos, currentScreen, navigateTo]
+  );
+
+  const openUserSessionDetail = useCallback(
+    (
+      playlistId: string,
+      options?: { startInEditMode?: boolean; returnTo?: ScreenId }
+    ) => {
+      setActiveSessionDetail({ kind: 'user', playlistId });
+      setSessionDetailEditOnOpen(Boolean(options?.startInEditMode));
+      setSessionDetailReturnScreen(options?.returnTo ?? currentScreen);
+      navigateTo('26_session_detail');
+    },
+    [currentScreen, navigateTo]
+  );
+
+  const duplicatePlatformSessionToUser = useCallback(
+    (curated: CuratedDailySession, openInEditMode = true): SavedWorkoutPlaylist => {
+      mergeVideos(curated.videos);
+      void upsertFitnessVideosToSupabase(curated.videos);
+      const ids = curated.videos.map((v) => v.youtubeVideoId);
+      const created = createPlaylist(
+        `${curated.title} (Custom)`,
+        `${curated.description} · Customized from ${curated.category} Daily Session`,
+        ids
+      );
+      const result: SavedWorkoutPlaylist = created ?? {
+        id: `pl-${Date.now()}`,
+        name: `${curated.title} (Custom)`,
+        description: curated.description,
+        youtubeVideoIds: ids,
+        updatedAt: new Date().toISOString(),
+      };
+      if (openInEditMode) {
+        setActiveSessionDetail({ kind: 'user', playlistId: result.id });
+        setSessionDetailEditOnOpen(true);
+        setSessionDetailReturnScreen('17_playlists');
+        navigateTo('26_session_detail');
+      }
+      return result;
+    },
+    [mergeVideos, createPlaylist, navigateTo]
+  );
+
+  const saveCuratedSessionToLibrary = useCallback(
+    (curated: CuratedDailySession, openInEditor = false): SavedWorkoutPlaylist => {
+      mergeVideos(curated.videos);
+      void upsertFitnessVideosToSupabase(curated.videos);
+      const ids = curated.videos.map((v) => v.youtubeVideoId);
+      const created = createPlaylist(
+        `${curated.title} (${curated.category})`,
+        `${curated.description} · Curated ${curated.dateKey}`,
+        ids
+      );
+      const result: SavedWorkoutPlaylist = created ?? {
+        id: `pl-${Date.now()}`,
+        name: curated.title,
+        description: curated.description,
+        youtubeVideoIds: ids,
+        updatedAt: new Date().toISOString(),
+      };
+      if (openInEditor) {
+        setActiveSessionDetail({ kind: 'user', playlistId: result.id });
+        setSessionDetailEditOnOpen(true);
+        setSessionDetailReturnScreen('17_playlists');
+        navigateTo('26_session_detail');
+      }
+      return result;
+    },
+    [mergeVideos, createPlaylist, navigateTo]
+  );
+
+  const openAddToSessionSheet = useCallback((video: FitnessVideo) => {
+    setAddToSessionVideo(video);
+  }, []);
+
+  const closeAddToSessionSheet = useCallback(() => {
+    setAddToSessionVideo(null);
+  }, []);
+
+  // Followed Creators & Creator Profile
+  const isFollowingCreator = useCallback(
+    (channelId: string) => followedCreators.some((c) => c.channelId === channelId),
+    [followedCreators]
+  );
+
+  const toggleFollowCreator = useCallback(
+    (creator: { channelId: string; channelTitle: string; thumbnailUrl?: string }) => {
+      const id = creator.channelId?.trim() || `creator-${creator.channelTitle.toLowerCase().replace(/\s+/g, '-')}`;
+      const already = followedCreators.some((c) => c.channelId === id);
+      if (already) {
+        setFollowedCreators((prev) => {
+          const next = prev.filter((c) => c.channelId !== id);
+          saveLocalFollowedCreators(next);
+          return next;
+        });
+        void unfollowCreatorInSupabase(id);
+      } else {
+        const entry: FollowedCreator = {
+          channelId: id,
+          channelTitle: creator.channelTitle,
+          thumbnailUrl: creator.thumbnailUrl,
+          followedAt: new Date().toISOString(),
+        };
+        setFollowedCreators((prev) => {
+          const next = [entry, ...prev.filter((c) => c.channelId !== id)];
+          saveLocalFollowedCreators(next);
+          return next;
+        });
+        void followCreatorInSupabase(entry);
+        // Warm 20-day creator metadata cache in the background when following
+        void loadCreatorProfileVideos(id, creator.channelTitle, {
+          knownCatalogVideos: videos,
+        }).then((cached) => {
+          if (cached.videos.length > 0) {
+            mergeVideos(cached.videos);
+          }
+        });
+      }
+    },
+    [followedCreators, videos, mergeVideos]
+  );
+
+  const openCreatorProfile = useCallback(
+    (channelId: string, channelTitle: string) => {
+      const id = channelId?.trim() || `creator-${channelTitle.toLowerCase().replace(/\s+/g, '-')}`;
+      setActiveCreator({ channelId: id, channelTitle });
+      navigateTo('25_creator_profile');
+    },
+    [navigateTo]
+  );
+
+  const startSessionQueue = useCallback(
+    (queueVideos: FitnessVideo[], sessionName?: string, startIndex = 0, sessionId?: string) => {
+      if (queueVideos.length === 0) return;
+      const safeIndex = Math.max(0, Math.min(startIndex, queueVideos.length - 1));
+      const current = queueVideos[safeIndex];
+      const defaultEffort: WorkoutEffortLevel =
+        current.category === 'HIIT'
+          ? 'Hard'
+          : current.category === 'Yoga' ||
+              current.category === 'Mobility' ||
+              current.category === 'Meditation'
+            ? 'Easy'
+            : 'Moderate';
+      const defaultRpe =
+        defaultEffort === 'Hard' ? 8 : defaultEffort === 'Easy' ? 3 : 5;
+      mergeVideos(queueVideos);
+      setSelectedVideo(current);
+      setActiveWorkout({
+        video: current,
+        queue: queueVideos,
+        queueIndex: safeIndex,
+        sessionId,
+        sessionName,
+        startedAtMs: Date.now(),
+        elapsedSec: 0,
+        videoElapsedSec: 0,
+        isPlaying: true,
+        isMinimized: false,
+        isFullscreen: true,
+        isPauseOverlayOpen: false,
+        liveHrBpm: isDemoMode ? 108 : null,
+        liveZone: isDemoMode ? 2 : null,
+        liveCalories: 0,
+        accumulatedCalories: 0,
+        hrHistory: isDemoMode ? [98, 102, 105, 108] : [],
+        effortLevel: defaultEffort,
+        selectedRpe: defaultRpe,
+        hasUserSelectedEffort: false,
+      });
+      navigateTo('09_player');
+    },
+    [navigateTo, mergeVideos, hasTelemetry]
+  );
+
+  const startWorkout = useCallback(
+    (video: FitnessVideo) => {
+      startSessionQueue([video], undefined, 0);
+    },
+    [startSessionQueue]
+  );
+
+  const advanceToNextInQueue = useCallback(() => {
+    setActiveWorkout((prev) => {
+      if (!prev) return prev;
+      const nextIdx = prev.queueIndex + 1;
+      if (nextIdx >= prev.queue.length) return prev;
+      const nextVideo = prev.queue[nextIdx];
+      setSelectedVideo(nextVideo);
+      return {
+        ...prev,
+        video: nextVideo,
+        queueIndex: nextIdx,
+        videoElapsedSec: 0,
+        isPlaying: true,
+        isPauseOverlayOpen: false,
+      };
+    });
+  }, []);
+
+  const previousInQueue = useCallback(() => {
+    setActiveWorkout((prev) => {
+      if (!prev) return prev;
+      const prevIdx = prev.queueIndex - 1;
+      if (prevIdx < 0) return prev;
+      const prevVideo = prev.queue[prevIdx];
+      setSelectedVideo(prevVideo);
+      return {
+        ...prev,
+        video: prevVideo,
+        queueIndex: prevIdx,
+        videoElapsedSec: 0,
+        isPlaying: true,
+        isPauseOverlayOpen: false,
+      };
+    });
+  }, []);
+
+  const jumpToQueueIndex = useCallback((index: number) => {
+    setActiveWorkout((prev) => {
+      if (!prev || index < 0 || index >= prev.queue.length) return prev;
+      const nextVideo = prev.queue[index];
+      setSelectedVideo(nextVideo);
+      return {
+        ...prev,
+        video: nextVideo,
+        queueIndex: index,
+        videoElapsedSec: 0,
+        isPlaying: true,
+        isPauseOverlayOpen: false,
+      };
+    });
+  }, []);
+
+  const toggleWorkoutPlay = useCallback(() => {
+    setActiveWorkout((prev) =>
+      prev ? { ...prev, isPlaying: !prev.isPlaying, isPauseOverlayOpen: false } : prev
+    );
+  }, []);
+
+  const openPauseOverlay = useCallback(() => {
+    setActiveWorkout((prev) =>
+      prev ? { ...prev, isPlaying: false, isPauseOverlayOpen: true } : prev
+    );
+  }, []);
+
+  const closePauseOverlay = useCallback(() => {
+    setActiveWorkout((prev) =>
+      prev ? { ...prev, isPlaying: true, isPauseOverlayOpen: false } : prev
+    );
+  }, []);
+
+  const minimizeWorkout = useCallback(() => {
+    setActiveWorkout((prev) =>
+      prev ? { ...prev, isMinimized: true, isFullscreen: false, isPauseOverlayOpen: false } : prev
+    );
+    navigateTo('05_home');
+  }, [navigateTo]);
+
+  const restoreMinimizedWorkout = useCallback(() => {
+    setActiveWorkout((prev) =>
+      prev ? { ...prev, isMinimized: false, isFullscreen: true } : prev
+    );
+    navigateTo('09_player');
+  }, [navigateTo]);
+
+  const setWorkoutFullscreen = useCallback((fullscreen: boolean) => {
+    setActiveWorkout((prev) => (prev ? { ...prev, isFullscreen: fullscreen } : prev));
+  }, []);
+
+  const setWorkoutEffortLevel = useCallback((level: WorkoutEffortLevel) => {
+    setActiveWorkout((prev) =>
+      prev
+        ? {
+            ...prev,
+            effortLevel: level,
+            selectedRpe: EFFORT_LEVEL_META[level].rpe,
+            hasUserSelectedEffort: true,
+          }
+        : prev
+    );
+  }, []);
+
+  const restartActiveWorkout = useCallback(() => {
+    setActiveWorkout((prev) =>
+      prev
+        ? {
+            ...prev,
+            elapsedSec: 0,
+            videoElapsedSec: 0,
+            liveCalories: 0,
+            accumulatedCalories: 0,
+            isPlaying: true,
+            isPauseOverlayOpen: false,
+            hrHistory: hasTelemetry ? [98, 102] : [],
+          }
+        : prev
+    );
+  }, [hasTelemetry]);
+
+  const finishActiveWorkout = useCallback(
+    (explicitRpe?: number) => {
+      const sessionToLog = activeWorkout;
+      const targetVideo = sessionToLog?.video ?? selectedVideo;
+      // For multi-video queues, attribute category to the primary/longest workout (breaking ties with queue[0])
+      // rather than the final cool-down video
+      const primaryVideo =
+        sessionToLog && sessionToLog.queue.length > 1
+          ? sessionToLog.queue.reduce((longest, candidate) =>
+              candidate.durationSec > longest.durationSec ? candidate : longest
+            , sessionToLog.queue[0])
+          : targetVideo;
+      const durationSec = sessionToLog
+        ? Math.max(1, sessionToLog.elapsedSec)
+        : targetVideo.durationSec;
+      const isMeditation = primaryVideo.category === 'Meditation';
+      const calories = isMeditation
+        ? computeEstimatedCalories(durationSec, 'Meditation')
+        : sessionToLog
+          ? Math.max(0, sessionToLog.liveCalories)
+          : primaryVideo.estimatedCalories;
+      const finalRpe = Math.max(
+        1,
+        Math.min(10, explicitRpe ?? sessionToLog?.selectedRpe ?? 7)
+      );
+
+      const history = isDemoMode ? (sessionToLog?.hrHistory ?? []) : [];
+      const avgHr =
+        history.length > 0
+          ? Math.round(history.reduce((acc, v) => acc + v, 0) / history.length)
+          : null;
+      const maxHr = history.length > 0 ? Math.max(...history) : null;
+
+      const hrZones = history.length > 0 ? computeHrZoneDistribution(history) : null;
+
+      const localId = `log-${Date.now()}`;
+      const completedAtIso = new Date().toISOString();
+      const startedAtIso = sessionToLog?.startedAtMs
+        ? new Date(sessionToLog.startedAtMs).toISOString()
+        : new Date(Date.now() - durationSec * 1000).toISOString();
+      const completedVideos = (sessionToLog?.queue ?? [primaryVideo]).map(toLogVideoItem);
+      const isMultiVideoSession = completedVideos.length > 1 || Boolean(sessionToLog?.sessionName);
+
+      const newEntry: WorkoutLogEntry = {
+        id: localId,
+        youtubeVideoId: primaryVideo.youtubeVideoId,
+        workoutTitle: sessionToLog?.sessionName
+          ? completedVideos.length > 1
+            ? `${sessionToLog.sessionName} (${completedVideos.length} videos)`
+            : sessionToLog.sessionName
+          : primaryVideo.title,
+        category: primaryVideo.category,
+        source: 'youtube',
+        sourceType: isMultiVideoSession ? 'session' : 'youtube',
+        sessionId: sessionToLog?.sessionId,
+        sessionName: sessionToLog?.sessionName,
+        videos: completedVideos,
+        startedAt: startedAtIso,
+        durationSec,
+        caloriesBurned: calories,
+        avgHr,
+        maxHr,
+        hrZones,
+        rpe: finalRpe,
+        wearableProvider: isDemoMode ? activeWearableId : null,
+        completedAt: completedAtIso,
+      };
+
+      saveLocalWorkoutLogMeta(localId, newEntry);
+      setWorkoutLogs((prev) => [newEntry, ...prev]);
+      setLastCompletedSummary(newEntry);
+      setActiveWorkout(null);
+      if (isMeditation) {
+        const mindfulDeltaMin = Math.max(1, Math.round(durationSec / 60));
+        addMindfulMinutes(mindfulDeltaMin);
+      }
+      void syncWorkoutLogToSupabase(newEntry).then((remoteId) => {
+        if (!remoteId) return;
+        rekeyLocalWorkoutLogMeta(localId, remoteId);
+        setWorkoutLogs((prev) =>
+          prev.map((item) => (item.id === localId ? { ...item, id: remoteId } : item))
+        );
+        setLastCompletedSummary((prev) =>
+          prev && prev.id === localId ? { ...prev, id: remoteId } : prev
+        );
+      });
+      void upsertFitnessVideosToSupabase(sessionToLog?.queue ?? [primaryVideo]);
+      navigateTo('11_summary');
+    },
+    [activeWorkout, selectedVideo, activeWearableId, isDemoMode, addMindfulMinutes, navigateTo]
+  );
+
+  const updateLastCompletedRpe = useCallback(
+    (rpe: number) => {
+      const cleanRpe = Math.max(1, Math.min(10, Math.round(rpe)));
+      const targetId = lastCompletedSummary?.id ?? workoutLogs[0]?.id ?? null;
+      setLastCompletedSummary((prev) => (prev ? { ...prev, rpe: cleanRpe } : prev));
+      setWorkoutLogs((prev) =>
+        prev.map((item, idx) =>
+          (targetId ? item.id === targetId : idx === 0) ? { ...item, rpe: cleanRpe } : item
+        )
+      );
+      if (targetId) {
+        void updateWorkoutLogRpeInSupabase(targetId, cleanRpe);
+      }
+    },
+    [lastCompletedSummary, workoutLogs]
+  );
+
+  const closeActiveWorkout = useCallback(() => {
+    setActiveWorkout(null);
+  }, []);
+
+  const deleteWorkoutLog = useCallback((id: string) => {
+    setWorkoutLogs((prev) => prev.filter((item) => item.id !== id));
+    setLastCompletedSummary((prev) => (prev && prev.id === id ? null : prev));
+    deleteLocalWorkoutLogMeta(id);
+    void deleteWorkoutLogFromSupabase(id);
+  }, []);
+
+  const launchFreestyleTrack = useCallback(
+    (activityId: string, autoStart = true) => {
+      setPendingTrackLaunch({ activityId, autoStart });
+      navigateTo('27_track');
+    },
+    [navigateTo]
+  );
+
+  const clearPendingTrackLaunch = useCallback(() => {
+    setPendingTrackLaunch(null);
+  }, []);
+
+  const addManualWorkoutLog = useCallback(
+    (input: {
+      workoutTitle: string;
+      category: WorkoutCategory;
+      durationMin: number;
+      caloriesBurned: number;
+      avgHr?: number | null;
+      rpe: number;
+      notes?: string;
+    }) => {
+      const validHr =
+        typeof input.avgHr === 'number' && input.avgHr >= 45 && input.avgHr <= 220
+          ? Math.round(input.avgHr)
+          : null;
+      const localId = `log-manual-${Date.now()}`;
+      const durationSec = Math.max(60, Math.round(input.durationMin * 60));
+      const completedAtIso = new Date().toISOString();
+      const startedAtIso = new Date(Date.now() - durationSec * 1000).toISOString();
+      const entry: WorkoutLogEntry = {
+        id: localId,
+        workoutTitle: input.workoutTitle.trim() || `${input.category} Session`,
+        category: input.category,
+        source: 'manual',
+        sourceType: 'freestyle',
+        startedAt: startedAtIso,
+        durationSec,
+        caloriesBurned:
+          input.category === 'Meditation'
+            ? computeEstimatedCalories(durationSec, 'Meditation')
+            : Math.max(10, Math.round(input.caloriesBurned)),
+        avgHr: validHr,
+        maxHr: validHr !== null ? Math.min(220, validHr + 16) : null,
+        hrZones: null,
+        rpe: Math.max(1, Math.min(10, input.rpe)),
+        wearableProvider: isDemoMode ? activeWearableId : null,
+        notes: input.notes?.trim() || undefined,
+        completedAt: completedAtIso,
+      };
+      saveLocalWorkoutLogMeta(localId, entry);
+      setWorkoutLogs((prev) => [entry, ...prev]);
+      setLastCompletedSummary(entry);
+      if (input.category === 'Meditation') {
+        addMindfulMinutes(Math.max(1, Math.round(input.durationMin)));
+      }
+      void syncWorkoutLogToSupabase(entry).then((remoteId) => {
+        if (!remoteId) return;
+        rekeyLocalWorkoutLogMeta(localId, remoteId);
+        setWorkoutLogs((prev) =>
+          prev.map((item) => (item.id === localId ? { ...item, id: remoteId } : item))
+        );
+        setLastCompletedSummary((prev) =>
+          prev && prev.id === localId ? { ...prev, id: remoteId } : prev
+        );
+      });
+      setQuickLogSheetOpen(false);
+    },
+    [activeWearableId, isDemoMode, addMindfulMinutes]
+  );
+
+  const logFreestyleWorkout = useCallback(
+    (input: {
+      workoutTitle: string;
+      category: WorkoutCategory;
+      activityType?: string;
+      startedAt?: string;
+      durationSec: number;
+      caloriesBurned: number;
+      avgHr: number | null;
+      maxHr: number | null;
+      hrZones: HrZoneDistribution | null;
+      rpe?: number;
+      notes?: string;
+    }): WorkoutLogEntry => {
+      const cleanDuration = Math.max(10, Math.round(input.durationSec));
+      const localId = `log-freestyle-${Date.now()}`;
+      const completedAtIso = new Date().toISOString();
+      const startedAtIso =
+        input.startedAt ?? new Date(Date.now() - cleanDuration * 1000).toISOString();
+      const entry: WorkoutLogEntry = {
+        id: localId,
+        workoutTitle: input.workoutTitle.trim() || `${input.category} Freestyle`,
+        category: input.category,
+        source: hasTelemetry ? 'wearable' : 'manual',
+        sourceType: 'freestyle',
+        activityType: input.activityType,
+        startedAt: startedAtIso,
+        durationSec: cleanDuration,
+        caloriesBurned:
+          input.category === 'Meditation'
+            ? computeEstimatedCalories(cleanDuration, 'Meditation')
+            : Math.max(1, Math.round(input.caloriesBurned)),
+        avgHr: input.avgHr,
+        maxHr: input.maxHr,
+        hrZones: input.hrZones,
+        rpe: Math.max(1, Math.min(10, input.rpe ?? 7)),
+        wearableProvider: hasTelemetry ? activeWearableId : null,
+        notes: input.notes?.trim() || 'Freestyle session tracked via Somatra Track',
+        completedAt: completedAtIso,
+      };
+      saveLocalWorkoutLogMeta(localId, entry);
+      setWorkoutLogs((prev) => [entry, ...prev]);
+      setLastCompletedSummary(entry);
+      if (input.category === 'Meditation') {
+        addMindfulMinutes(Math.max(1, Math.round(cleanDuration / 60)));
+      }
+      void syncWorkoutLogToSupabase(entry).then((remoteId) => {
+        if (!remoteId) return;
+        rekeyLocalWorkoutLogMeta(localId, remoteId);
+        setWorkoutLogs((prev) =>
+          prev.map((item) => (item.id === localId ? { ...item, id: remoteId } : item))
+        );
+        setLastCompletedSummary((prev) =>
+          prev && prev.id === localId ? { ...prev, id: remoteId } : prev
+        );
+      });
+      return entry;
+    },
+    [activeWearableId, hasTelemetry, addMindfulMinutes]
+  );
+
+  // Real consecutive-day streak computed from actual workoutLogs in local timezone
+  const streakDays = useMemo(() => {
+    if (workoutLogs.length === 0) return 0;
+    const daySet = new Set(workoutLogs.map((l) => toLocalDateKey(l.completedAt)));
+    const today = new Date();
+    let streak = 0;
+    let cursor = new Date(today);
+    // Allow streak to start from today or yesterday
+    if (!daySet.has(getLocalDateKey(cursor))) {
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    while (daySet.has(getLocalDateKey(cursor))) {
+      streak += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    return streak;
+  }, [workoutLogs]);
+
+  // ============================================================================
+  // GAMIFICATION: LEAGUES, LEADERBOARD, FRIENDS & ACHIEVEMENTS (Supabase + Fallback)
+  // ============================================================================
+  const [remoteGamificationProfile, setRemoteGamificationProfile] =
+    useState<Partial<GamificationProfile> | null>(null);
+  const [remoteLeagueCohort, setRemoteLeagueCohort] = useState<LeagueCohortSnapshot | null>(null);
+  const [remoteFriendsLeaderboard, setRemoteFriendsLeaderboard] =
+    useState<LeaderboardMember[] | null>(null);
+  const [remoteAchievements, setRemoteAchievements] = useState<AchievementItem[] | null>(null);
+  const [remoteFriendRequests, setRemoteFriendRequests] = useState<FriendRequestItem[] | null>(
+    null
+  );
+  const [localSocialVersion, setLocalSocialVersion] = useState(0);
+  const [isGamificationLoading, setIsGamificationLoading] = useState(false);
+
+  const refreshGamification = useCallback(async () => {
+    if (!session?.user?.id) {
+      setRemoteGamificationProfile(null);
+      setRemoteLeagueCohort(null);
+      setRemoteFriendsLeaderboard(null);
+      setRemoteAchievements(null);
+      setRemoteFriendRequests(null);
+      return;
+    }
+
+    setIsGamificationLoading(true);
+    try {
+      const [profileRes, leagueRes, friendsRes, achRes, reqRes] = await Promise.all([
+        fetchGamificationProfileFromSupabase(),
+        fetchLeagueLeaderboardFromSupabase(),
+        fetchFriendsLeaderboardFromSupabase(),
+        fetchAchievementsFromSupabase(),
+        fetchFriendRequestsFromSupabase(),
+      ]);
+
+      if (profileRes) setRemoteGamificationProfile(profileRes);
+      if (leagueRes) setRemoteLeagueCohort(leagueRes);
+      if (friendsRes !== null) setRemoteFriendsLeaderboard(friendsRes);
+      if (achRes) setRemoteAchievements(achRes);
+      if (reqRes) setRemoteFriendRequests(reqRes);
+    } finally {
+      setIsGamificationLoading(false);
+    }
+  }, [session?.user?.id]);
+
+  // Load remote gamification data on sign-in and whenever workout count changes
+  useEffect(() => {
+    if (!session?.user?.id) {
+      setRemoteGamificationProfile(null);
+      setRemoteLeagueCohort(null);
+      setRemoteFriendsLeaderboard(null);
+      setRemoteAchievements(null);
+      setRemoteFriendRequests(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void refreshGamification();
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [session?.user?.id, workoutLogs.length, refreshGamification]);
+
+  const localFriendCode = useMemo(() => getOrCreateLocalFriendCode(), []);
+
+  const localDemoFriends = useMemo(
+    () => getLocalDemoFriends(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [localSocialVersion]
+  );
+
+  const localDemoRequests = useMemo(
+    () => getLocalDemoRequests(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [localSocialVersion]
+  );
+
+  const localTier: LeagueTierId = remoteGamificationProfile?.currentTier ?? 'Bronze';
+
+  const localAchievements = useMemo(
+    () =>
+      evaluateLocalAchievements({
+        workoutLogs,
+        streakDays,
+        sleepTelemetry,
+        dailyWellness,
+        acceptedFriendsCount: localDemoFriends.length,
+        currentTier: localTier,
+      }),
+    [workoutLogs, streakDays, sleepTelemetry, dailyWellness, localDemoFriends.length, localTier]
+  );
+
+  const achievements = remoteAchievements ?? localAchievements;
+
+  const localXpSummary = useMemo(() => {
+    const weekStart = getCurrentWeekStartUtc();
+    const workoutTotals = computeCappedWorkoutXpTotals(workoutLogs, streakDays, weekStart);
+    const unlockedAchXp = localAchievements
+      .filter((a) => a.unlocked)
+      .reduce((acc, a) => acc + a.xpReward, 0);
+    return {
+      ...workoutTotals,
+      unlockedAchXp,
+      totalXp: workoutTotals.totalWorkoutXp + unlockedAchXp,
+      weeklyXp: workoutTotals.weeklyWorkoutXp + unlockedAchXp,
+    };
+  }, [workoutLogs, streakDays, localAchievements]);
+
+  const resolvedUsername =
+    remoteGamificationProfile?.username ||
+    (session?.user?.email ? session.user.email.split('@')[0] : 'Demo Athlete');
+
+  const leagueCohort = useMemo<LeagueCohortSnapshot>(() => {
+    if (remoteLeagueCohort) return remoteLeagueCohort;
+    return buildLocalLeagueCohort({
+      username: resolvedUsername,
+      weeklyXp: localXpSummary.weeklyXp,
+      activeMinutes: localXpSummary.weeklyActiveMinutes,
+      workoutsCount: localXpSummary.weeklyWorkoutsCount,
+      tier: localTier,
+    });
+  }, [remoteLeagueCohort, resolvedUsername, localXpSummary, localTier]);
+
+  const friendsLeaderboard = useMemo<LeaderboardMember[]>(() => {
+    if (remoteFriendsLeaderboard !== null) return remoteFriendsLeaderboard;
+    return buildLocalFriendsLeaderboard({
+      username: resolvedUsername,
+      weeklyXp: localXpSummary.weeklyXp,
+      activeMinutes: localXpSummary.weeklyActiveMinutes,
+      workoutsCount: localXpSummary.weeklyWorkoutsCount,
+      tier: localTier,
+    });
+  }, [remoteFriendsLeaderboard, resolvedUsername, localXpSummary, localTier, localSocialVersion]);
+
+  const friendRequests = remoteFriendRequests ?? localDemoRequests;
+
+  const gamificationProfile = useMemo<GamificationProfile>(() => {
+    const myLeagueRow = leagueCohort.members.find((m) => m.isCurrentUser);
+    const totalXp = remoteGamificationProfile?.totalXp ?? localXpSummary.totalXp;
+    const weeklyXp = myLeagueRow?.weeklyXp ?? localXpSummary.weeklyXp;
+    return {
+      username: resolvedUsername,
+      friendCode: remoteGamificationProfile?.friendCode ?? localFriendCode,
+      totalXp,
+      weeklyXp,
+      dailyWorkoutXpEarned:
+        remoteGamificationProfile?.dailyWorkoutXpEarned ?? localXpSummary.todayWorkoutXp,
+      dailyWorkoutXpCap: DAILY_WORKOUT_XP_CAP,
+      currentTier: remoteGamificationProfile?.currentTier ?? leagueCohort.tier,
+      obsidianCrowns: remoteGamificationProfile?.obsidianCrowns ?? 0,
+      level: Math.max(1, Math.floor(totalXp / 500) + 1),
+    };
+  }, [
+    remoteGamificationProfile,
+    leagueCohort,
+    localXpSummary,
+    resolvedUsername,
+    localFriendCode,
+  ]);
+
+  const sendFriendInvite = useCallback(
+    async (target: AthleteSearchResult) => {
+      const result = await sendFriendRequest(target);
+      if (result.ok) {
+        setLocalSocialVersion((v) => v + 1);
+        void refreshGamification();
+      }
+      return result;
+    },
+    [refreshGamification]
+  );
+
+  const respondToFriendInvite = useCallback(
+    async (request: FriendRequestItem, action: 'accept' | 'decline') => {
+      const ok = await respondToFriendRequest(request, action);
+      if (ok) {
+        setLocalSocialVersion((v) => v + 1);
+        void refreshGamification();
+      }
+      return ok;
+    },
+    [refreshGamification]
+  );
+
+  const value: SomatraContextValue = {
+    currentScreen,
+    navDirection,
+    activePrimaryTab,
+    healthSubTab,
+    setHealthSubTab,
+    navigateTo,
+    selectPrimaryTab,
+    isQuickLogSheetOpen,
+    setQuickLogSheetOpen,
+    isCustomServerSheetOpen,
+    setCustomServerSheetOpen,
+    isDevMode,
+    setDevMode,
+    session,
+    accountEmail: session?.user?.email ?? null,
+    isDemoMode,
+    enterDemoMode,
+    customServerConfig,
+    updateCustomServer,
+    switchToOfficialCloud,
+    signOutAccount,
+    selectedGoals,
+    toggleGoal,
+    hasCompletedOnboarding,
+    completeOnboarding,
+    activeWearableId,
+    setActiveWearableId,
+    isWearableConnected,
+    hasTelemetry,
+    connectWearable,
+    disconnectWearable,
+    hasSensor,
+    sleepTelemetry,
+    wearableSleepSessions,
+    manualSleepLog,
+    manualSleepLogs,
+    saveManualSleepLog,
+    vitalsTelemetry,
+    dailyWellness,
+    addHydrationMl,
+    addMindfulMinutes,
+    setManualSteps,
+    setManualWeightKg,
+    videos,
+    mergeVideos,
+    filters,
+    setFilters,
+    selectedVideo,
+    openWorkoutDetail,
+    playlists,
+    editingPlaylistId,
+    setEditingPlaylistId,
+    favoriteVideoIds,
+    toggleFavoriteVideo,
+    createPlaylist,
+    updatePlaylist,
+    deletePlaylist,
+    addVideoToPlaylist,
+    removeVideoFromPlaylist,
+    reorderPlaylistVideo,
+    saveCuratedSessionToLibrary,
+    todayPlatformSessions,
+    platformSessions,
+    activeSessionDetail,
+    sessionDetailReturnScreen,
+    sessionDetailEditOnOpen,
+    setSessionDetailEditOnOpen,
+    openPlatformSessionDetail,
+    openUserSessionDetail,
+    duplicatePlatformSessionToUser,
+    addToSessionVideo,
+    openAddToSessionSheet,
+    closeAddToSessionSheet,
+    followedCreators,
+    isFollowingCreator,
+    toggleFollowCreator,
+    activeCreator,
+    openCreatorProfile,
+    activeWorkout,
+    lastCompletedSummary,
+    startWorkout,
+    startSessionQueue,
+    advanceToNextInQueue,
+    previousInQueue,
+    jumpToQueueIndex,
+    toggleWorkoutPlay,
+    openPauseOverlay,
+    closePauseOverlay,
+    minimizeWorkout,
+    restoreMinimizedWorkout,
+    setWorkoutFullscreen,
+    setWorkoutEffortLevel,
+    restartActiveWorkout,
+    finishActiveWorkout,
+    updateLastCompletedRpe,
+    closeActiveWorkout,
+    workoutLogs,
+    deleteWorkoutLog,
+    pendingTrackLaunch,
+    launchFreestyleTrack,
+    clearPendingTrackLaunch,
+    addManualWorkoutLog,
+    logFreestyleWorkout,
+    streakDays,
+    gamificationProfile,
+    leagueCohort,
+    friendsLeaderboard,
+    achievements,
+    friendRequests,
+    isGamificationLoading,
+    refreshGamification,
+    sendFriendInvite,
+    respondToFriendInvite,
+  };
+
+  return <SomatraContext.Provider value={value}>{children}</SomatraContext.Provider>;
+};
+
+export function useSomatra(): SomatraContextValue {
+  const ctx = useContext(SomatraContext);
+  if (!ctx) {
+    throw new Error('useSomatra must be used within a SomatraProvider');
+  }
+  return ctx;
+}

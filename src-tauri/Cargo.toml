@@ -1,0 +1,22 @@
+[package]
+name = "somatra"
+version = "1.0.0"
+description = "Device-agnostic Fitness & Complete Health companion for the Power of Simple ecosystem"
+authors = ["Power of Simple"]
+license = "AGPL-3.0"
+repository = "https://github.com/ryandezall-afk/somatra"
+edition = "2021"
+
+[lib]
+name = "somatra_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-http = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

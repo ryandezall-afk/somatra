@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for Somatra across desktop and mobile",
+  "platforms": ["linux", "macOS", "windows", "iOS", "android"],
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "opener:default",
+    {
+      "identifier": "http:default",
+      "allow": [
+        { "url": "https://www.googleapis.com/**" },
+        { "url": "https://www.youtube.com/**" },
+        { "url": "https://www.youtube-nocookie.com/**" },
+        { "url": "https://**" },
+        { "url": "http://**" }
+      ]
+    }
+  ]
+}

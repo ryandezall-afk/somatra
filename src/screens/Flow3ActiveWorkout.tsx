@@ -1,0 +1,1916 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  CheckCircle2,
+  Flame,
+  Gauge,
+  Heart,
+  ListVideo,
+  Maximize2,
+  Minimize2,
+  Pause,
+  PictureInPicture2,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  RotateCw,
+  SkipBack,
+  SkipForward,
+  Sparkles,
+  Square,
+  Timer,
+  Tv,
+  UserCheck,
+  UserPlus,
+  Volume2,
+  VolumeX,
+  Watch,
+  X,
+  Youtube,
+} from 'lucide-react';
+import { useSomatra } from '../state/SomatraContext';
+import {
+  buildOfficialYouTubeEmbedUrl,
+  formatClockTimer,
+  formatDurationLabel,
+} from '../services/youtubeCatalog';
+import { WEARABLE_PROVIDERS_CATALOG } from '../services/wearableAdapter';
+import {
+  computeWorkoutTimeMetrics,
+  EFFORT_LEVEL_LIST,
+  EFFORT_LEVEL_META,
+} from '../services/workoutMetrics';
+import type { WorkoutCategory } from '../types/somatra';
+import {
+  loadYouTubeIframeApi,
+  type YTPlayerInstance,
+} from '../components/player/youtubeIframeApi';
+import {
+  AnimatedNumber,
+  AnimatedTelemetryChart,
+  GlassBottomSheet,
+  GlowingRing,
+  SOMATRA_SPRING,
+  TactileButton,
+} from '../components/motion/MotionPrimitives';
+
+const ZONE_META: Record<1 | 2 | 3 | 4 | 5, { short: string; name: string; color: string; bg: string }> = {
+  1: { short: 'Zone 1', name: 'Warmup', color: '#94A3B8', bg: 'rgba(148,163,184,0.22)' },
+  2: { short: 'Zone 2', name: 'Fat Burn', color: '#00D9F5', bg: 'rgba(0,217,245,0.22)' },
+  3: { short: 'Zone 3', name: 'Aerobic', color: '#00F5A0', bg: 'rgba(0,245,160,0.22)' },
+  4: { short: 'Zone 4', name: 'Threshold', color: '#F59E0B', bg: 'rgba(245,158,11,0.24)' },
+  5: { short: 'Zone 5', name: 'Peak', color: '#F43F5E', bg: 'rgba(244,63,94,0.26)' },
+};
+
+interface FullscreenCapableElement extends HTMLDivElement {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+}
+
+interface FullscreenCapableDocument extends Document {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+}
+
+function getNativeFullscreenElement(): Element | null {
+  if (typeof document === 'undefined') return null;
+  const doc = document as FullscreenCapableDocument;
+  return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+}
+
+async function requestNativeFullscreen(el: HTMLDivElement | null): Promise<boolean> {
+  if (!el) return false;
+  const target = el as FullscreenCapableElement;
+  try {
+    if (typeof target.requestFullscreen === 'function') {
+      await target.requestFullscreen();
+      return true;
+    }
+    if (typeof target.webkitRequestFullscreen === 'function') {
+      await target.webkitRequestFullscreen();
+      return true;
+    }
+  } catch {
+    // Gracefully fall back to CSS `fixed inset-0 z-50` immersive mode on iOS/WebViews
+  }
+  return false;
+}
+
+async function exitNativeFullscreen(): Promise<void> {
+  if (typeof document === 'undefined') return;
+  const doc = document as FullscreenCapableDocument;
+  if (!getNativeFullscreenElement()) return;
+  try {
+    if (typeof doc.exitFullscreen === 'function') {
+      await doc.exitFullscreen();
+    } else if (typeof doc.webkitExitFullscreen === 'function') {
+      await doc.webkitExitFullscreen();
+    }
+  } catch {
+    // Ignore if already exited
+  }
+}
+
+/**
+ * SCREEN 09: Official YouTube IFrame Player JS API + Custom Somatra Controls + Permanent Frosted Stats HUD
+ * SCREEN 10: Frosted Pause / Rest & Quick-Swap Overlay
+ */
+export const Screen09ActivePlayer: React.FC = () => {
+  const {
+    activeWorkout,
+    selectedVideo,
+    activeWearableId,
+    hasTelemetry,
+    videos,
+    startWorkout,
+    advanceToNextInQueue,
+    previousInQueue,
+    jumpToQueueIndex,
+    toggleWorkoutPlay,
+    closePauseOverlay,
+    minimizeWorkout,
+    setWorkoutFullscreen,
+    setWorkoutEffortLevel,
+    restartActiveWorkout,
+    finishActiveWorkout,
+    openCreatorProfile,
+    isFollowingCreator,
+    toggleFollowCreator,
+    navigateTo,
+  } = useSomatra();
+
+  const playerMountRef = useRef<HTMLDivElement | null>(null);
+  const videoStageBoxRef = useRef<HTMLDivElement | null>(null);
+  const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
+  const loadedVideoIdRef = useRef<string | null>(null);
+  const playerWrapperRef = useRef<HTMLDivElement | null>(null);
+  const wasNativeFullscreenRef = useRef(false);
+  const lastAutoFsSessionRef = useRef<number | null>(null);
+  const fadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [ytApiFailed, setYtApiFailed] = useState(false);
+  const [ytReady, setYtReady] = useState(false);
+  const [playerCurrentTime, setPlayerCurrentTime] = useState(0);
+  const [playerDuration, setPlayerDuration] = useState(0);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [volume, setVolume] = useState(100);
+  const [isMuted, setIsMuted] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [isHoveringControls, setIsHoveringControls] = useState(false);
+
+  const [localFallbackFullscreen, setLocalFallbackFullscreen] = useState<boolean>(false);
+  const [isTvMode, setIsTvMode] = useState<boolean>(false);
+  const [justSwitchedVideo, setJustSwitchedVideo] = useState<boolean>(false);
+
+  const session = activeWorkout ?? {
+    video: selectedVideo,
+    queue: [selectedVideo],
+    queueIndex: 0,
+    startedAtMs: 0,
+    elapsedSec: 0,
+    videoElapsedSec: 0,
+    isPlaying: true,
+    isMinimized: false,
+    isFullscreen: localFallbackFullscreen,
+    isPauseOverlayOpen: false,
+    liveHrBpm: hasTelemetry ? 138 : null,
+    liveZone: hasTelemetry ? (3 as const) : null,
+    liveCalories: 0,
+    accumulatedCalories: 0,
+    hrHistory: hasTelemetry ? [104, 112, 118, 125, 131, 136, 138] : [],
+    effortLevel: 'Moderate' as const,
+    selectedRpe: 6,
+    hasUserSelectedEffort: false,
+  };
+
+  const isFullscreen = activeWorkout ? activeWorkout.isFullscreen : localFallbackFullscreen;
+  const hasPrevInQueue = session.queue.length > 1 && session.queueIndex > 0;
+  const hasNextInQueue = session.queue.length > 1 && session.queueIndex < session.queue.length - 1;
+  const nextQueueVideo = hasNextInQueue ? session.queue[session.queueIndex + 1] : null;
+  const isFollowing = isFollowingCreator(session.video.channelId);
+
+  const setFullscreenState = useCallback(
+    (next: boolean) => {
+      if (activeWorkout) {
+        setWorkoutFullscreen(next);
+      } else {
+        setLocalFallbackFullscreen(next);
+      }
+    },
+    [activeWorkout, setWorkoutFullscreen]
+  );
+
+  const enterImmersiveFullscreen = useCallback(
+    (tvHud = false) => {
+      setIsTvMode(tvHud);
+      setFullscreenState(true);
+      void requestNativeFullscreen(playerWrapperRef.current).then((entered) => {
+        if (entered) {
+          wasNativeFullscreenRef.current = true;
+        }
+      });
+    },
+    [setFullscreenState]
+  );
+
+  const exitImmersiveFullscreen = useCallback(() => {
+    wasNativeFullscreenRef.current = false;
+    setIsTvMode(false);
+    void exitNativeFullscreen();
+    setFullscreenState(false);
+  }, [setFullscreenState]);
+
+  const toggleFullscreen = useCallback(() => {
+    if (isFullscreen) {
+      exitImmersiveFullscreen();
+    } else {
+      enterImmersiveFullscreen(false);
+    }
+  }, [isFullscreen, exitImmersiveFullscreen, enterImmersiveFullscreen]);
+
+  const toggleTvMode = useCallback(() => {
+    if (isFullscreen && isTvMode) {
+      exitImmersiveFullscreen();
+    } else {
+      enterImmersiveFullscreen(true);
+    }
+  }, [isFullscreen, isTvMode, exitImmersiveFullscreen, enterImmersiveFullscreen]);
+
+  const handleFinishWorkout = useCallback(() => {
+    wasNativeFullscreenRef.current = false;
+    setIsTvMode(false);
+    void exitNativeFullscreen();
+    setFullscreenState(false);
+    finishActiveWorkout(session.selectedRpe);
+  }, [finishActiveWorkout, session.selectedRpe, setFullscreenState]);
+
+  // Keep latest handlers in refs for YT.Player event callbacks
+  const hasNextRef = useRef(hasNextInQueue);
+  hasNextRef.current = hasNextInQueue;
+  const advanceRef = useRef(advanceToNextInQueue);
+  advanceRef.current = advanceToNextInQueue;
+  const finishRef = useRef(handleFinishWorkout);
+  finishRef.current = handleFinishWorkout;
+
+  // Reveal custom bottom controls & schedule 3s auto-fade while playing
+  const clearFadeTimer = useCallback(() => {
+    if (fadeTimerRef.current) {
+      globalThis.clearTimeout(fadeTimerRef.current);
+      fadeTimerRef.current = null;
+    }
+  }, []);
+
+  const hideControls = useCallback(() => {
+    clearFadeTimer();
+    setControlsVisible(false);
+  }, [clearFadeTimer]);
+
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
+    clearFadeTimer();
+    if (session.isPlaying && !session.isPauseOverlayOpen && !isHoveringControls && !isScrubbing) {
+      fadeTimerRef.current = globalThis.setTimeout(() => {
+        setControlsVisible(false);
+      }, 3000);
+    }
+  }, [session.isPlaying, session.isPauseOverlayOpen, isHoveringControls, isScrubbing, clearFadeTimer]);
+
+  useEffect(() => {
+    if (!session.isPlaying || session.isPauseOverlayOpen || isHoveringControls || isScrubbing) {
+      setControlsVisible(true);
+      clearFadeTimer();
+      return;
+    }
+    clearFadeTimer();
+    fadeTimerRef.current = globalThis.setTimeout(() => {
+      setControlsVisible(false);
+    }, 3000);
+    return clearFadeTimer;
+  }, [session.isPlaying, session.isPauseOverlayOpen, isHoveringControls, isScrubbing, clearFadeTimer]);
+
+  // Sync YT.Player internal canvas dimensions with the 16:9 wrapper box
+  const syncPlayerSize = useCallback(() => {
+    const box = videoStageBoxRef.current;
+    const player = ytPlayerRef.current;
+    if (!box) return;
+    const rect = box.getBoundingClientRect();
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
+    if (w > 0 && h > 0 && player && typeof player.setSize === 'function') {
+      try {
+        player.setSize(w, h);
+      } catch {
+        // ignore
+      }
+    }
+    const iframe = playerMountRef.current?.querySelector('iframe');
+    if (iframe) {
+      iframe.removeAttribute('width');
+      iframe.removeAttribute('height');
+      iframe.style.width = '100%';
+      iframe.style.height = '100%';
+    }
+  }, []);
+
+  useEffect(() => {
+    const box = videoStageBoxRef.current;
+    if (!box || typeof ResizeObserver === 'undefined') return;
+    syncPlayerSize();
+    const observer = new ResizeObserver(() => {
+      syncPlayerSize();
+    });
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [syncPlayerSize, ytReady, isFullscreen]);
+
+  const wearable = WEARABLE_PROVIDERS_CATALOG[activeWearableId];
+  const zoneInfo = session.liveZone ? ZONE_META[session.liveZone] : null;
+  const effortMeta = EFFORT_LEVEL_META[session.effortLevel];
+
+  const totalSessionDurationSec = session.queue.reduce((acc, v) => acc + v.durationSec, 0);
+  const timeMetrics = computeWorkoutTimeMetrics(session.elapsedSec, totalSessionDurationSec);
+  const effectiveVideoDuration =
+    playerDuration > 0 ? playerDuration : Math.max(60, session.video.durationSec);
+  const effectiveVideoCurrentTime = Math.min(
+    effectiveVideoDuration,
+    ytReady ? playerCurrentTime : session.videoElapsedSec
+  );
+
+  // Auto-launch fullscreen whenever a new workout session starts
+  useEffect(() => {
+    const sessionKey = session.startedAtMs;
+    if (lastAutoFsSessionRef.current === sessionKey) return;
+    lastAutoFsSessionRef.current = sessionKey;
+    if (isFullscreen) {
+      void requestNativeFullscreen(playerWrapperRef.current).then((entered) => {
+        if (entered) {
+          wasNativeFullscreenRef.current = true;
+        }
+      });
+    }
+  }, [session.startedAtMs, isFullscreen]);
+
+  // Show a subtle transition banner for 5s when switching videos in a multi-video session
+  useEffect(() => {
+    if (session.queue.length <= 1 || session.queueIndex === 0) return;
+    setJustSwitchedVideo(true);
+    const id = globalThis.setTimeout(() => setJustSwitchedVideo(false), 5000);
+    return () => globalThis.clearTimeout(id);
+  }, [session.queue.length, session.queueIndex]);
+
+  // Sync browser native fullscreen exit (e.g., ESC key in native fullscreen) back to inline view
+  useEffect(() => {
+    const handleFsChange = () => {
+      const fsEl = getNativeFullscreenElement();
+      if (fsEl) {
+        wasNativeFullscreenRef.current = true;
+      } else if (wasNativeFullscreenRef.current) {
+        wasNativeFullscreenRef.current = false;
+        setFullscreenState(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', handleFsChange);
+    document.addEventListener('webkitfullscreenchange', handleFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFsChange);
+      document.removeEventListener('webkitfullscreenchange', handleFsChange);
+    };
+  }, [setFullscreenState]);
+
+  // Allow ESC to exit CSS fallback fullscreen cleanly
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !getNativeFullscreenElement()) {
+        exitImmersiveFullscreen();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isFullscreen, exitImmersiveFullscreen]);
+
+  // Lock background page scroll while in immersive fullscreen
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isFullscreen]);
+
+  // Ensure native fullscreen is cleanly exited if the player screen unmounts
+  useEffect(() => {
+    return () => {
+      if (getNativeFullscreenElement()) {
+        void exitNativeFullscreen();
+      }
+    };
+  }, []);
+
+  const origin =
+    typeof window !== 'undefined' && window.location.origin.startsWith('http')
+      ? window.location.origin
+      : undefined;
+
+  // Mount official YouTube IFrame Player JS API (`YT.Player`)
+  useEffect(() => {
+    let cancelled = false;
+    const videoId = session.video.youtubeVideoId;
+
+    // If player already mounted, just load the new video ID seamlessly
+    if (ytPlayerRef.current && ytReady) {
+      if (loadedVideoIdRef.current !== videoId) {
+        loadedVideoIdRef.current = videoId;
+        setPlayerCurrentTime(0);
+        setPlayerDuration(session.video.durationSec);
+        try {
+          ytPlayerRef.current.loadVideoById(videoId, 0);
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
+    void loadYouTubeIframeApi()
+      .then((YT) => {
+        if (cancelled || !playerMountRef.current) return;
+        // Ensure a fresh inner target element for YT.Player
+        playerMountRef.current.innerHTML = '';
+        const hostEl = document.createElement('div');
+        hostEl.className = 'h-full w-full';
+        playerMountRef.current.appendChild(hostEl);
+
+        loadedVideoIdRef.current = videoId;
+        const player = new YT.Player(hostEl, {
+          videoId,
+          host: 'https://www.youtube-nocookie.com',
+          width: '100%',
+          height: '100%',
+          playerVars: {
+            autoplay: 1,
+            controls: 0,
+            disablekb: 1,
+            fs: 0,
+            rel: 0,
+            modestbranding: 1,
+            enablejsapi: 1,
+            playsinline: 1,
+            ...(origin ? { origin } : {}),
+          },
+          events: {
+            onReady: (ev) => {
+              if (cancelled) return;
+              setYtReady(true);
+              setYtApiFailed(false);
+              try {
+                const dur = ev.target.getDuration();
+                if (dur > 0) setPlayerDuration(dur);
+                ev.target.setVolume(volume);
+                if (isMuted) ev.target.mute();
+              } catch {
+                // ignore
+              }
+              syncPlayerSize();
+              globalThis.requestAnimationFrame(() => {
+                if (!cancelled) syncPlayerSize();
+              });
+            },
+            onStateChange: (ev) => {
+              if (cancelled) return;
+              if (ev.data === 0) {
+                if (hasNextRef.current) {
+                  advanceRef.current();
+                } else {
+                  finishRef.current();
+                }
+              }
+            },
+          },
+        });
+        ytPlayerRef.current = player;
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setYtApiFailed(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.video.youtubeVideoId]);
+
+  // Destroy YT.Player cleanly on unmount
+  useEffect(() => {
+    return () => {
+      try {
+        ytPlayerRef.current?.destroy();
+      } catch {
+        // ignore
+      }
+      ytPlayerRef.current = null;
+      loadedVideoIdRef.current = null;
+    };
+  }, []);
+
+  // Poll YT.Player current time & duration smoothly for scrubbable timeline
+  useEffect(() => {
+    if (!ytReady || isScrubbing) return;
+    const poll = globalThis.setInterval(() => {
+      const p = ytPlayerRef.current;
+      if (!p) return;
+      try {
+        const cur = p.getCurrentTime();
+        const dur = p.getDuration();
+        if (Number.isFinite(cur) && cur >= 0) setPlayerCurrentTime(cur);
+        if (Number.isFinite(dur) && dur > 0) setPlayerDuration(dur);
+      } catch {
+        // ignore
+      }
+    }, 300);
+    return () => globalThis.clearInterval(poll);
+  }, [ytReady, isScrubbing]);
+
+  // Sync play/pause state with YT.Player
+  useEffect(() => {
+    const p = ytPlayerRef.current;
+    if (!p || !ytReady) return;
+    try {
+      if (session.isPauseOverlayOpen || !session.isPlaying) {
+        p.pauseVideo();
+      } else {
+        p.playVideo();
+      }
+    } catch {
+      // ignore
+    }
+  }, [session.isPlaying, session.isPauseOverlayOpen, ytReady]);
+
+  const handleSeekTo = useCallback(
+    (seconds: number) => {
+      const clamped = Math.max(0, Math.min(effectiveVideoDuration, seconds));
+      setPlayerCurrentTime(clamped);
+      try {
+        ytPlayerRef.current?.seekTo(clamped, true);
+      } catch {
+        // ignore
+      }
+      revealControls();
+    },
+    [effectiveVideoDuration, revealControls]
+  );
+
+  const handleSkipDelta = useCallback(
+    (deltaSec: number) => {
+      handleSeekTo(effectiveVideoCurrentTime + deltaSec);
+    },
+    [effectiveVideoCurrentTime, handleSeekTo]
+  );
+
+  const handleToggleMute = useCallback(() => {
+    const p = ytPlayerRef.current;
+    setIsMuted((prev) => {
+      const next = !prev;
+      try {
+        if (next) p?.mute();
+        else {
+          p?.unMute();
+          p?.setVolume(volume > 0 ? volume : 80);
+        }
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    revealControls();
+  }, [volume, revealControls]);
+
+  const handleVolumeChange = useCallback(
+    (nextVol: number) => {
+      const clean = Math.max(0, Math.min(100, Math.round(nextVol)));
+      setVolume(clean);
+      setIsMuted(clean === 0);
+      try {
+        const p = ytPlayerRef.current;
+        if (clean === 0) {
+          p?.mute();
+        } else {
+          p?.unMute();
+          p?.setVolume(clean);
+        }
+      } catch {
+        // ignore
+      }
+      revealControls();
+    },
+    [revealControls]
+  );
+
+  const fallbackEmbedUrl = buildOfficialYouTubeEmbedUrl(session.video.youtubeVideoId, {
+    autoplay: true,
+    origin,
+  });
+
+  const recoverySwapVideos = videos
+    .filter((v) => v.id !== session.video.id)
+    .slice(0, 3);
+
+  const burnBarFilled = hasTelemetry && session.liveZone
+    ? session.liveZone
+    : effortMeta.segments;
+  const burnBarTotal = hasTelemetry && session.liveZone ? 5 : 4;
+  const burnBarColor = hasTelemetry && zoneInfo ? zoneInfo.color : effortMeta.color;
+
+  const scrubProgressPct =
+    effectiveVideoDuration > 0
+      ? Math.min(100, Math.max(0, (effectiveVideoCurrentTime / effectiveVideoDuration) * 100))
+      : 0;
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-4">
+      {/* Top Inline Action Bar (hidden when fullscreen) */}
+      {!isFullscreen && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <span className="text-[11px] font-bold uppercase tracking-widest text-[#00F5A0]">
+              Active Workout {session.queue.length > 1 ? `· Video ${session.queueIndex + 1}/${session.queue.length}` : ''}
+            </span>
+            <h1 className="truncate text-lg font-extrabold text-white sm:text-xl">
+              {session.video.title}
+            </h1>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <TactileButton
+              type="button"
+              onClick={toggleTvMode}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-[#00D9F5]/15 px-3.5 py-2 text-xs font-extrabold text-[#00D9F5] ring-1 ring-[#00D9F5]/35 hover:bg-[#00D9F5]/25"
+            >
+              <Tv className="h-4 w-4 shrink-0" />
+              <span>TV / Fullscreen</span>
+            </TactileButton>
+            <TactileButton
+              type="button"
+              onClick={minimizeWorkout}
+              aria-label="Minimize to Mini-Player"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-2xl bg-white/8 px-3 py-2 text-xs font-bold text-slate-200 ring-1 ring-white/12 hover:bg-white/14"
+            >
+              <PictureInPicture2 className="h-4 w-4" />
+            </TactileButton>
+          </div>
+        </div>
+      )}
+
+      {/* Responsive Player Layout: Stacked on Mobile Portrait, Side-by-Side on Tablet Landscape & Desktop */}
+      <div className={isFullscreen ? 'block' : 'workout-player-grid'}>
+        {/* Left Column: Official YouTube Player + Live HR Curve & Creator Footer */}
+        <div className="min-w-0 space-y-4">
+          {/* Official 100% ToS-Compliant YouTube Embedded Player Container (Persistent across Fullscreen/TV <-> Inline) */}
+          <div
+            ref={playerWrapperRef}
+            onMouseMove={revealControls}
+            className={
+              isFullscreen
+                ? 'fixed inset-0 z-50 flex h-dvh w-screen flex-col overflow-hidden bg-[#0A0C10] p-3 pt-safe pb-safe sm:p-5 [@media(orientation:landscape)_and_(max-height:520px)]:p-0'
+                : 'relative aspect-video w-full overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl'
+            }
+          >
+            {/* CENTERED 16:9 VIDEO STAGE */}
+            <div
+              className={
+                isFullscreen
+                  ? 'relative flex min-h-0 w-full flex-1 items-center justify-center [container-type:size]'
+                  : 'relative h-full w-full'
+              }
+            >
+              <div
+                ref={videoStageBoxRef}
+                className={
+                  isFullscreen
+                    ? 'relative mx-auto aspect-video max-h-full w-[min(100cqw,calc(100cqh*16/9),64rem)] max-w-5xl overflow-hidden rounded-2xl bg-black shadow-2xl ring-1 ring-white/10 [@media(orientation:landscape)_and_(max-height:520px)]:rounded-none [@media(orientation:landscape)_and_(max-height:520px)]:ring-0'
+                    : 'relative h-full w-full overflow-hidden bg-black'
+                }
+              >
+                {/* Official YT.Player API Mount (or fallback official embed iframe) */}
+                {ytApiFailed ? (
+                  <iframe
+                    key={session.video.youtubeVideoId}
+                    src={fallbackEmbedUrl}
+                    title={session.video.title}
+                    width="100%"
+                    height="100%"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    className="absolute inset-0 h-full w-full border-0"
+                  />
+                ) : (
+                  <div
+                    ref={playerMountRef}
+                    className="somatra-yt-stage relative h-full w-full [&_div]:h-full [&_div]:w-full [&_iframe]:absolute! [&_iframe]:inset-0! [&_iframe]:h-full! [&_iframe]:w-full! [&_iframe]:border-0!"
+                  />
+                )}
+
+                {/* Transparent Tap Layer over video: tap toggles controls & resets 3s inactivity timer */}
+                {!session.isPauseOverlayOpen && (
+                  <div
+                    onClick={() => {
+                      if (!session.isPlaying) {
+                        revealControls();
+                        return;
+                      }
+                      if (controlsVisible) {
+                        hideControls();
+                      } else {
+                        revealControls();
+                      }
+                    }}
+                    onDoubleClick={toggleFullscreen}
+                    aria-label="Toggle playback controls"
+                    className="absolute inset-0 z-10 cursor-pointer bg-transparent"
+                  />
+                )}
+
+                {/* BIOMETRIC HUD PILLS ANCHORED DIRECTLY ONTO THE 16:9 VIDEO */}
+                {!session.isPauseOverlayOpen && (
+                  <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2">
+                    {/* Top-Left Compact Glass Pill: Timer + Effort/RPE */}
+                    <div className="flex max-w-[60%] flex-col gap-0.5 rounded-xl border border-white/10 bg-[#0A0C10]/65 px-3 py-1.5 backdrop-blur-md">
+                      <div className="flex items-center gap-1.5 font-mono-telemetry">
+                        <Timer
+                          className={`${isTvMode ? 'h-4 w-4 sm:h-5 sm:w-5' : 'h-3.5 w-3.5'} shrink-0 text-[#EF233C]`}
+                        />
+                        <span
+                          className={`font-black leading-none text-white ${
+                            isTvMode ? 'text-base sm:text-2xl' : 'text-xs sm:text-sm'
+                          }`}
+                        >
+                          {formatClockTimer(timeMetrics.elapsedSec)}
+                        </span>
+                        <span
+                          className={`font-semibold leading-none text-white/60 ${
+                            isTvMode ? 'text-xs sm:text-base' : 'text-[10px] sm:text-xs'
+                          }`}
+                        >
+                          / {formatClockTimer(timeMetrics.totalSec)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 text-[10px] leading-tight sm:text-[11px]">
+                        <div className="flex items-center gap-0.5" aria-label="Effort Intensity">
+                          {Array.from({ length: burnBarTotal }).map((_, idx) => (
+                            <span
+                              key={idx}
+                              className="h-2 w-1 rounded-full transition-colors"
+                              style={{
+                                backgroundColor:
+                                  idx < burnBarFilled ? burnBarColor : 'rgba(255,255,255,0.2)',
+                              }}
+                            />
+                          ))}
+                        </div>
+                        <span className="truncate font-bold text-white/95">
+                          {session.effortLevel}
+                        </span>
+                        <span className="text-white/40">·</span>
+                        <span className="shrink-0 font-mono-telemetry font-bold text-white/75">
+                          RPE {session.selectedRpe}
+                        </span>
+                      </div>
+
+                      <AnimatePresence>
+                        {justSwitchedVideo && session.queue.length > 1 && (
+                          <motion.div
+                            initial={{ opacity: 0, y: -4 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -4 }}
+                            className="mt-0.5 flex items-center gap-1 text-[10px] font-bold text-[#EF233C]"
+                          >
+                            <ListVideo className="h-3 w-3 shrink-0" />
+                            <span className="truncate">
+                              {session.queueIndex + 1}/{session.queue.length}: {session.video.title}
+                            </span>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+
+                    {/* Top-Right Compact Glass Pill: Live BPM + Calories */}
+                    <div className="flex shrink-0 flex-col items-end gap-0.5 rounded-xl border border-white/10 bg-[#0A0C10]/65 px-3 py-1.5 text-right backdrop-blur-md">
+                      <div className="flex items-center gap-1.5">
+                        <span className="relative flex h-2 w-2 shrink-0">
+                          {hasTelemetry && session.liveHrBpm !== null && (
+                            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#EF233C] opacity-75" />
+                          )}
+                          <span className="relative inline-flex h-2 w-2 rounded-full bg-[#EF233C]" />
+                        </span>
+                        <span
+                          className={`font-mono-telemetry font-black leading-none text-white ${
+                            isTvMode ? 'text-base sm:text-2xl' : 'text-xs sm:text-sm'
+                          }`}
+                        >
+                          {hasTelemetry && session.liveHrBpm !== null ? (
+                            <AnimatedNumber value={session.liveHrBpm} suffix=" BPM" />
+                          ) : (
+                            <span className="text-white/75">— BPM</span>
+                          )}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 font-mono-telemetry text-[10px] font-bold leading-tight text-amber-300 sm:text-[11px]">
+                        <Flame className="h-3 w-3 text-amber-400" />
+                        <AnimatedNumber value={session.liveCalories} suffix=" kcal" />
+                        {hasTelemetry && zoneInfo && (
+                          <span
+                            className="rounded-full px-1.5 py-0.5 text-[9px] font-extrabold leading-none"
+                            style={{
+                              backgroundColor: zoneInfo.bg,
+                              color: zoneInfo.color,
+                            }}
+                          >
+                            {zoneInfo.short}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* AUTO-HIDING FLOATING BOTTOM PLAYBACK DOCK (Fades after 3s of playback; stays visible when paused) */}
+            {!session.isPauseOverlayOpen && (
+              <div
+                onMouseEnter={() => setIsHoveringControls(true)}
+                onMouseLeave={() => setIsHoveringControls(false)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  revealControls();
+                }}
+                className={`absolute inset-x-0 bottom-0 z-30 pb-safe transition-all duration-300 ${
+                  controlsVisible
+                    ? 'pointer-events-auto translate-y-0 opacity-100'
+                    : 'pointer-events-none translate-y-2 opacity-0'
+                }`}
+              >
+                <div
+                  className={
+                    isFullscreen
+                      ? 'mx-3 mb-3 max-w-3xl space-y-3 rounded-2xl border border-white/10 bg-[#11141B]/90 px-5 py-4 shadow-2xl backdrop-blur-xl sm:mx-auto [@media(orientation:landscape)_and_(max-height:520px)]:mb-2.5 [@media(orientation:landscape)_and_(max-height:520px)]:space-y-2 [@media(orientation:landscape)_and_(max-height:520px)]:px-4 [@media(orientation:landscape)_and_(max-height:520px)]:py-3'
+                      : 'mx-2.5 mb-2.5 space-y-2 rounded-2xl border border-white/10 bg-[#11141B]/90 px-4 py-3 shadow-2xl backdrop-blur-xl'
+                  }
+                >
+                  {/* Workout Title / Up-Next & Progress Strip */}
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="inline-flex shrink-0 items-center rounded-full bg-[#EF233C]/15 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#EF233C] ring-1 ring-[#EF233C]/35">
+                        {nextQueueVideo ? 'Next Move' : 'Active'}
+                      </span>
+                      <p className="truncate font-bold text-white">
+                        {nextQueueVideo
+                          ? `${nextQueueVideo.title} (${formatDurationLabel(nextQueueVideo.durationSec)})`
+                          : session.video.title}
+                      </p>
+                    </div>
+                    <span className="shrink-0 font-mono-telemetry text-[11px] font-bold text-white/60">
+                      {session.queue.length > 1
+                        ? `${session.queueIndex + 1}/${session.queue.length} · ${Math.round(scrubProgressPct)}%`
+                        : `${Math.round(scrubProgressPct)}%`}
+                    </span>
+                  </div>
+
+                  {/* Scrubbable Progress Timeline */}
+                  <div className="flex items-center gap-3">
+                    <span className="w-11 shrink-0 font-mono-telemetry text-[11px] font-bold text-white">
+                      {formatClockTimer(effectiveVideoCurrentTime)}
+                    </span>
+                    <div className="relative flex min-h-[28px] flex-1 items-center">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                        <div
+                          className="h-full rounded-full bg-[#EF233C] shadow-[0_0_10px_rgba(239,35,60,0.55)]"
+                          style={{ width: `${scrubProgressPct}%` }}
+                        />
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Seek video timeline"
+                        min={0}
+                        max={Math.max(1, Math.floor(effectiveVideoDuration))}
+                        value={Math.floor(effectiveVideoCurrentTime)}
+                        onMouseDown={() => {
+                          setIsScrubbing(true);
+                          revealControls();
+                        }}
+                        onTouchStart={() => {
+                          setIsScrubbing(true);
+                          revealControls();
+                        }}
+                        onChange={(e) => {
+                          setPlayerCurrentTime(Number(e.target.value));
+                          revealControls();
+                        }}
+                        onMouseUp={(e) => {
+                          setIsScrubbing(false);
+                          handleSeekTo(Number((e.target as HTMLInputElement).value));
+                        }}
+                        onTouchEnd={(e) => {
+                          setIsScrubbing(false);
+                          handleSeekTo(Number((e.target as HTMLInputElement).value));
+                        }}
+                        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                      />
+                    </div>
+                    <span className="w-11 shrink-0 text-right font-mono-telemetry text-[11px] font-semibold text-white/55">
+                      {formatClockTimer(effectiveVideoDuration)}
+                    </span>
+                  </div>
+
+                  {/* Transport Controls Row */}
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    {/* Left: Mute / Volume */}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleToggleMute}
+                        aria-label={isMuted ? 'Unmute video' : 'Mute video'}
+                        className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/8 text-white ring-1 ring-white/10 transition hover:bg-white/15 [@media(orientation:landscape)_and_(max-height:520px)]:h-9 [@media(orientation:landscape)_and_(max-height:520px)]:w-9"
+                      >
+                        {isMuted || volume === 0 ? (
+                          <VolumeX className="h-4 w-4 text-[#EF233C]" />
+                        ) : (
+                          <Volume2 className="h-4 w-4 text-white" />
+                        )}
+                      </button>
+                      <input
+                        type="range"
+                        aria-label="Volume"
+                        min={0}
+                        max={100}
+                        value={isMuted ? 0 : volume}
+                        onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                        className="hidden h-1 w-20 cursor-pointer accent-[#EF233C] sm:block"
+                      />
+                    </div>
+
+                    {/* Center: Prev, -10s, Play/Pause, +10s, Next */}
+                    <div className="flex items-center gap-1.5 sm:gap-2">
+                      <button
+                        type="button"
+                        disabled={!hasPrevInQueue}
+                        onClick={() => {
+                          previousInQueue();
+                          revealControls();
+                        }}
+                        aria-label="Previous video in session"
+                        title="Previous video"
+                        className="hidden h-11 w-11 items-center justify-center rounded-xl bg-white/8 text-white ring-1 ring-white/10 transition hover:bg-white/15 disabled:opacity-30 sm:flex [@media(orientation:landscape)_and_(max-height:520px)]:h-9 [@media(orientation:landscape)_and_(max-height:520px)]:w-9"
+                      >
+                        <SkipBack className="h-4 w-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSkipDelta(-10)}
+                        aria-label="Rewind 10 seconds"
+                        title="-10s"
+                        className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1 rounded-xl bg-white/8 px-2.5 text-[11px] font-extrabold text-white ring-1 ring-white/10 transition hover:bg-white/15 [@media(orientation:landscape)_and_(max-height:520px)]:h-9"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span className="hidden xs:inline sm:inline">10s</span>
+                      </button>
+
+                      <TactileButton
+                        type="button"
+                        onClick={() => {
+                          toggleWorkoutPlay();
+                          revealControls();
+                        }}
+                        aria-label={session.isPlaying ? 'Pause workout' : 'Play workout'}
+                        className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EF233C] text-white shadow-lg shadow-[#EF233C]/35 transition hover:bg-[#EF233C]/90 [@media(orientation:landscape)_and_(max-height:520px)]:h-10 [@media(orientation:landscape)_and_(max-height:520px)]:w-10"
+                      >
+                        {session.isPlaying ? (
+                          <Pause className="h-5 w-5 fill-current" />
+                        ) : (
+                          <Play className="ml-0.5 h-5 w-5 fill-current" />
+                        )}
+                      </TactileButton>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSkipDelta(10)}
+                        aria-label="Forward 10 seconds"
+                        title="+10s"
+                        className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1 rounded-xl bg-white/8 px-2.5 text-[11px] font-extrabold text-white ring-1 ring-white/10 transition hover:bg-white/15 [@media(orientation:landscape)_and_(max-height:520px)]:h-9"
+                      >
+                        <span className="hidden xs:inline sm:inline">10s</span>
+                        <RotateCw className="h-3.5 w-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!hasNextInQueue}
+                        onClick={() => {
+                          advanceToNextInQueue();
+                          revealControls();
+                        }}
+                        aria-label="Next video in session"
+                        title="Next video"
+                        className="hidden h-11 w-11 items-center justify-center rounded-xl bg-white/8 text-white ring-1 ring-white/10 transition hover:bg-white/15 disabled:opacity-30 sm:flex [@media(orientation:landscape)_and_(max-height:520px)]:h-9 [@media(orientation:landscape)_and_(max-height:520px)]:w-9"
+                      >
+                        <SkipForward className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    {/* Right: Fullscreen Toggle & End Workout */}
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          toggleFullscreen();
+                          revealControls();
+                        }}
+                        title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+                        aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+                        className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/8 text-white ring-1 ring-white/10 transition hover:bg-white/15 [@media(orientation:landscape)_and_(max-height:520px)]:h-9 [@media(orientation:landscape)_and_(max-height:520px)]:w-9"
+                      >
+                        {isFullscreen ? (
+                          <Minimize2 className="h-4 w-4" />
+                        ) : (
+                          <Maximize2 className="h-4 w-4" />
+                        )}
+                      </button>
+
+                      <TactileButton
+                        type="button"
+                        onClick={handleFinishWorkout}
+                        title="End Workout & Save Session"
+                        className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#EF233C]/18 px-3 text-xs font-extrabold text-white ring-1 ring-[#EF233C]/45 transition hover:bg-[#EF233C]/30 [@media(orientation:landscape)_and_(max-height:520px)]:h-9"
+                      >
+                        <Square className="h-3.5 w-3.5 fill-[#EF233C] text-[#EF233C]" />
+                        <span className="hidden sm:inline">End</span>
+                      </TactileButton>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* SCREEN 10: Pause / Rest & Quick-Swap Frosted Glass Overlay */}
+            <AnimatePresence>
+              {session.isPauseOverlayOpen && (
+                <motion.div
+                  initial={{ opacity: 0, backdropFilter: 'blur(0px)' }}
+                  animate={{ opacity: 1, backdropFilter: 'blur(24px)' }}
+                  exit={{ opacity: 0 }}
+                  transition={SOMATRA_SPRING}
+                  className="absolute inset-0 z-30 flex flex-col justify-between overflow-y-auto bg-[#07090E]/88 p-5 pb-safe-sheet pt-safe sm:p-8"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="text-xs font-bold uppercase tracking-widest text-amber-400">
+                        Workout Paused · Active Rest Recovery
+                      </span>
+                      <h2 className="mt-1 text-xl font-extrabold text-white sm:text-2xl">
+                        {session.video.title}
+                      </h2>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-full bg-white/10 px-3 py-1.5 font-mono-telemetry text-xs font-bold text-slate-200">
+                        {hasTelemetry && session.liveHrBpm !== null
+                          ? `${wearable.shortName} · ${session.liveHrBpm} BPM`
+                          : 'No Watch Linked'}
+                      </span>
+                      {isFullscreen && (
+                        <TactileButton
+                          type="button"
+                          onClick={exitImmersiveFullscreen}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-white/10 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/18"
+                        >
+                          <Minimize2 className="h-3.5 w-3.5" />
+                          Minimize
+                        </TactileButton>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="my-4 grid gap-3 sm:grid-cols-3">
+                    <TactileButton
+                      type="button"
+                      onClick={closePauseOverlay}
+                      className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl grad-activity py-4 text-sm font-extrabold text-[#07090E]"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      Resume Workout
+                    </TactileButton>
+
+                    <TactileButton
+                      type="button"
+                      onClick={() => {
+                        restartActiveWorkout();
+                        handleSeekTo(0);
+                        try {
+                          ytPlayerRef.current?.playVideo();
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-white/10 py-4 text-sm font-bold text-white ring-1 ring-white/15 hover:bg-white/16"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                      Restart Session
+                    </TactileButton>
+
+                    <TactileButton
+                      type="button"
+                      onClick={handleFinishWorkout}
+                      className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-rose-500/20 py-4 text-sm font-bold text-rose-200 ring-1 ring-rose-500/35 hover:bg-rose-500/30"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      End &amp; Save Workout
+                    </TactileButton>
+                  </div>
+
+                  {/* Quick-Swap Strip */}
+                  <div>
+                    <p className="mb-2.5 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-400">
+                      <RefreshCw className="h-3.5 w-3.5 text-[#00D9F5]" />
+                      Quick-Swap Video (Keep Telemetry Active)
+                    </p>
+                    <div className="grid gap-2.5 sm:grid-cols-3">
+                      {recoverySwapVideos.map((v) => (
+                        <TactileButton
+                          key={v.id}
+                          type="button"
+                          onClick={() => startWorkout(v)}
+                          className="flex min-h-[56px] items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.04] p-2.5 text-left hover:border-[#00F5A0]/50"
+                        >
+                          <img
+                            src={v.thumbnailUrl}
+                            alt={v.title}
+                            className="h-12 w-16 shrink-0 rounded-xl object-cover"
+                          />
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-bold uppercase text-[#00F5A0]">
+                              {v.category}
+                            </span>
+                            <p className="truncate text-xs font-bold text-white">{v.title}</p>
+                          </div>
+                        </TactileButton>
+                      ))}
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* Live HR Curve (or Connect Wearable Empty State) + Creator Follow Footer */}
+          {!isFullscreen && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="rounded-2xl somatra-card p-4">
+                {hasTelemetry && session.hrHistory.length > 1 ? (
+                  <>
+                    <div className="mb-2 flex items-center justify-between text-xs">
+                      <span className="font-bold text-slate-300">
+                        Live Heart Rate ({wearable.shortName})
+                      </span>
+                      <span className="font-mono-telemetry text-rose-400">
+                        Peak {Math.max(...session.hrHistory)} BPM
+                      </span>
+                    </div>
+                    <AnimatedTelemetryChart points={session.hrHistory} domain="vitals" height={72} />
+                  </>
+                ) : (
+                  <div className="flex flex-col justify-between gap-3 py-1">
+                    <div>
+                      <p className="text-xs font-bold text-white">Live Heart Rate: —</p>
+                      <p className="mt-0.5 text-[11px] text-slate-400">
+                        No wearable connected. Duration &amp; estimated calories still log automatically.
+                      </p>
+                    </div>
+                    <TactileButton
+                      type="button"
+                      onClick={() => navigateTo('20_settings_pro')}
+                      className="inline-flex min-h-[44px] w-fit items-center gap-1.5 rounded-xl bg-[#EF233C]/15 px-3.5 py-2 text-xs font-bold text-[#EF233C] ring-1 ring-[#EF233C]/30"
+                    >
+                      <Watch className="h-3.5 w-3.5" />
+                      Connect Wearable
+                    </TactileButton>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col justify-between rounded-2xl somatra-card p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openCreatorProfile(session.video.channelId, session.video.channelTitle)}
+                    className="flex min-h-[44px] min-w-0 items-center gap-2 text-xs font-bold text-white hover:text-[#00D9F5]"
+                  >
+                    <Youtube className="h-4 w-4 shrink-0 text-rose-500" />
+                    <span className="truncate">{session.video.channelTitle}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      toggleFollowCreator({
+                        channelId: session.video.channelId,
+                        channelTitle: session.video.channelTitle,
+                        thumbnailUrl: session.video.thumbnailUrl,
+                      })
+                    }
+                    className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold ${
+                      isFollowing
+                        ? 'bg-[#00F5A0]/15 text-[#00F5A0]'
+                        : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                    }`}
+                  >
+                    {isFollowing ? <UserCheck className="h-3 w-3" /> : <UserPlus className="h-3 w-3" />}
+                    {isFollowing ? 'Following' : 'Follow'}
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
+                  Streamed via the official YouTube Embedded Player. Creator views remain 100% preserved.
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Right Column (Tablet Landscape / Desktop Side-by-Side, Stacked on Mobile Portrait): Live Timer, Controls, Effort & Session Queue */}
+        {!isFullscreen && (
+          <div className="min-w-0 space-y-4">
+            {/* Live Timer & Telemetry Control Deck */}
+            <div className="space-y-4 rounded-3xl somatra-card p-4 sm:p-5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#00F5A0]">
+                    Live Session Timer
+                  </span>
+                  <div className="mt-1 flex items-baseline gap-1.5 font-mono-telemetry">
+                    <span className="text-3xl font-black tracking-tight text-white">
+                      {formatClockTimer(timeMetrics.elapsedSec)}
+                    </span>
+                    <span className="text-sm font-semibold text-slate-400">
+                      / {formatClockTimer(timeMetrics.totalSec)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="text-right">
+                  <div className="flex items-center justify-end gap-1.5 font-mono-telemetry text-lg font-black text-red-400">
+                    <Heart className="h-4 w-4 fill-red-500 text-red-500" />
+                    {hasTelemetry && session.liveHrBpm !== null ? `${session.liveHrBpm}` : '—'}
+                    <span className="text-xs font-bold text-slate-400">BPM</span>
+                  </div>
+                  <p className="mt-0.5 font-mono-telemetry text-xs font-bold text-amber-300">
+                    {session.liveCalories} kcal
+                  </p>
+                </div>
+              </div>
+
+              {/* Primary 44x44px+ Playback Controls */}
+              <div className="grid grid-cols-5 gap-2">
+                <TactileButton
+                  type="button"
+                  disabled={!hasPrevInQueue}
+                  onClick={previousInQueue}
+                  aria-label="Previous video"
+                  className="flex min-h-[48px] items-center justify-center rounded-2xl bg-white/[0.06] text-white hover:bg-white/12 disabled:opacity-30"
+                >
+                  <SkipBack className="h-4 w-4" />
+                </TactileButton>
+                <TactileButton
+                  type="button"
+                  onClick={() => handleSkipDelta(-10)}
+                  aria-label="Rewind 10 seconds"
+                  className="flex min-h-[48px] items-center justify-center gap-0.5 rounded-2xl bg-white/[0.06] text-xs font-extrabold text-white hover:bg-white/12"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  10
+                </TactileButton>
+                <TactileButton
+                  type="button"
+                  onClick={toggleWorkoutPlay}
+                  aria-label={session.isPlaying ? 'Pause workout' : 'Play workout'}
+                  className="flex min-h-[48px] items-center justify-center rounded-2xl grad-activity text-[#07090E] shadow-lg shadow-[#00F5A0]/25"
+                >
+                  {session.isPlaying ? (
+                    <Pause className="h-5 w-5 fill-current" />
+                  ) : (
+                    <Play className="ml-0.5 h-5 w-5 fill-current" />
+                  )}
+                </TactileButton>
+                <TactileButton
+                  type="button"
+                  onClick={() => handleSkipDelta(10)}
+                  aria-label="Forward 10 seconds"
+                  className="flex min-h-[48px] items-center justify-center gap-0.5 rounded-2xl bg-white/[0.06] text-xs font-extrabold text-white hover:bg-white/12"
+                >
+                  10
+                  <RotateCw className="h-3.5 w-3.5" />
+                </TactileButton>
+                <TactileButton
+                  type="button"
+                  disabled={!hasNextInQueue}
+                  onClick={advanceToNextInQueue}
+                  aria-label="Next video"
+                  className="flex min-h-[48px] items-center justify-center rounded-2xl bg-white/[0.06] text-white hover:bg-white/12 disabled:opacity-30"
+                >
+                  <SkipForward className="h-4 w-4" />
+                </TactileButton>
+              </div>
+
+              {/* TV / Fullscreen & End Workout Row */}
+              <div className="grid grid-cols-2 gap-2">
+                <TactileButton
+                  type="button"
+                  onClick={toggleTvMode}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl bg-[#00D9F5]/15 px-3 py-2.5 text-xs font-extrabold text-[#00D9F5] ring-1 ring-[#00D9F5]/35 hover:bg-[#00D9F5]/25"
+                >
+                  <Tv className="h-4 w-4 shrink-0" />
+                  TV / Fullscreen
+                </TactileButton>
+                <TactileButton
+                  type="button"
+                  onClick={handleFinishWorkout}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl bg-rose-500/20 px-3 py-2.5 text-xs font-extrabold text-rose-200 ring-1 ring-rose-500/35 hover:bg-rose-500/30"
+                >
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                  End &amp; Save
+                </TactileButton>
+              </div>
+
+              {/* Inline Effort / RPE Selector (when training without a watch) */}
+              {!hasTelemetry && (
+                <div className="space-y-2 border-t border-white/8 pt-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Gauge className="h-4 w-4" style={{ color: effortMeta.color }} />
+                      <span className="text-xs font-bold text-white">Effort / RPE</span>
+                    </div>
+                    <span className="font-mono-telemetry text-xs font-bold text-[#00F5A0]">
+                      RPE {session.selectedRpe}/10
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                    {EFFORT_LEVEL_LIST.map((item) => {
+                      const active = session.effortLevel === item.level;
+                      return (
+                        <button
+                          key={item.level}
+                          type="button"
+                          onClick={() => setWorkoutEffortLevel(item.level)}
+                          className={`min-h-[44px] rounded-xl px-2.5 py-2 text-xs font-extrabold transition ${
+                            active ? '' : 'bg-white/6 text-slate-300 hover:bg-white/12'
+                          }`}
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: item.bg,
+                                  color: item.color,
+                                  boxShadow: `inset 0 0 0 1px ${item.ring}`,
+                                }
+                              : undefined
+                          }
+                        >
+                          {item.level}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Multi-Video Session Queue Panel */}
+            {session.queue.length > 1 && (
+              <div className="rounded-3xl border border-[#00F5A0]/25 bg-[#111622] p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ListVideo className="h-4 w-4 text-[#00F5A0]" />
+                    <span className="text-xs font-extrabold text-white">
+                      {session.sessionName ?? 'Session Queue'} · {session.queueIndex + 1}/{session.queue.length}
+                    </span>
+                  </div>
+                  {nextQueueVideo && (
+                    <TactileButton
+                      type="button"
+                      onClick={advanceToNextInQueue}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl grad-activity px-3 py-1.5 text-xs font-extrabold text-[#07090E]"
+                    >
+                      <SkipForward className="h-3.5 w-3.5" />
+                      Next Video
+                    </TactileButton>
+                  )}
+                </div>
+
+                <div className="flex gap-2.5 overflow-x-auto pb-1 no-scrollbar lg:flex-col lg:overflow-x-visible lg:pb-0">
+                  {session.queue.map((item, idx) => {
+                    const isCurrent = idx === session.queueIndex;
+                    const isDone = idx < session.queueIndex;
+                    return (
+                      <button
+                        key={`${item.youtubeVideoId}-${idx}`}
+                        type="button"
+                        onClick={() => jumpToQueueIndex(idx)}
+                        className={`flex min-h-[52px] w-[220px] shrink-0 items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition lg:w-full ${
+                          isCurrent
+                            ? 'border-[#00F5A0] bg-[#00F5A0]/12'
+                            : isDone
+                              ? 'border-white/8 bg-white/[0.02] opacity-65 hover:opacity-100'
+                              : 'border-white/10 bg-white/[0.03] hover:border-white/25'
+                        }`}
+                      >
+                        <span className="shrink-0 font-mono-telemetry text-xs font-extrabold text-[#00F5A0]">
+                          {idx + 1}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs font-bold text-white">{item.title}</p>
+                          <p className="truncate text-[10px] text-slate-400">
+                            {formatDurationLabel(item.durationSec)} · {item.channelTitle}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/**
+ * Floating Mini-Player Overlay (when minimizing an active workout)
+ * Keeps a visible mini official YouTube embed preview (never hidden background-only audio)
+ * and restores to Screen 09 on tap.
+ */
+export const FloatingWorkoutMiniPlayer: React.FC = () => {
+  const {
+    activeWorkout,
+    currentScreen,
+    restoreMinimizedWorkout,
+    finishActiveWorkout,
+    closeActiveWorkout,
+  } = useSomatra();
+
+  if (!activeWorkout || !activeWorkout.isMinimized || currentScreen === '09_player') {
+    return null;
+  }
+
+  return (
+    <motion.div
+      initial={{ y: 90, opacity: 0, scale: 0.95 }}
+      animate={{ y: 0, opacity: 1, scale: 1 }}
+      exit={{ y: 90, opacity: 0 }}
+      transition={SOMATRA_SPRING}
+      className="fixed left-3 right-3 z-40 mx-auto max-w-xl rounded-2xl somatra-glass-strong p-2.5 shadow-2xl ring-1 ring-[#00F5A0]/30 mini-player-safe-bottom"
+    >
+      <div className="flex items-center justify-between gap-2.5">
+        <div
+          onClick={restoreMinimizedWorkout}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5"
+        >
+          <div className="relative h-12 w-18 shrink-0 overflow-hidden rounded-xl bg-black sm:w-20">
+            <img
+              src={activeWorkout.video.thumbnailUrl}
+              alt={activeWorkout.video.title}
+              className="h-full w-full object-cover"
+            />
+            <div className="absolute inset-0 flex items-center justify-center bg-black/40">
+              <Maximize2 className="h-3.5 w-3.5 text-white" />
+            </div>
+          </div>
+
+          <div className="min-w-0">
+            <p className="truncate text-xs font-bold text-white">
+              {activeWorkout.video.title}
+            </p>
+            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-telemetry text-[11px]">
+              <span className="text-[#00F5A0]">
+                {formatClockTimer(activeWorkout.elapsedSec)}
+              </span>
+              <span className="text-rose-400">
+                {activeWorkout.liveHrBpm !== null ? `${activeWorkout.liveHrBpm} BPM` : '— BPM'}
+              </span>
+              <span className="hidden text-amber-300 sm:inline">{activeWorkout.liveCalories} kcal</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <TactileButton
+            type="button"
+            onClick={restoreMinimizedWorkout}
+            className="min-h-[44px] rounded-xl bg-[#00F5A0]/20 px-3 py-2 text-xs font-bold text-[#00F5A0]"
+          >
+            Expand
+          </TactileButton>
+          <TactileButton
+            type="button"
+            onClick={() => finishActiveWorkout()}
+            className="hidden min-h-[44px] rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white sm:inline-flex sm:items-center"
+          >
+            Finish
+          </TactileButton>
+          <button
+            type="button"
+            onClick={closeActiveWorkout}
+            aria-label="Dismiss active workout"
+            className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-400 hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+    </motion.div>
+  );
+};
+
+/**
+ * SCREEN 11: Post-Workout Celebration & Summary (Ring burst, HR zones, RPE 1-10)
+ */
+const RPE_DESCRIPTIONS: Record<number, string> = {
+  1: 'Very Light · Restorative breathwork',
+  2: 'Light · Easy mobility & gentle flow',
+  3: 'Light-Moderate · Comfortable nasal breathing',
+  4: 'Moderate · Warm aerobic rhythm',
+  5: 'Steady · Controlled conversation pace',
+  6: 'Challenging · Focused muscular tempo',
+  7: 'Vigorous · Deep aerobic / hypertrophy work',
+  8: 'Hard · High-threshold intervals',
+  9: 'Very Hard · Near-peak anaerobic effort',
+  10: 'Max Effort · All-out PR output',
+};
+
+export const Screen11PostWorkoutSummary: React.FC = () => {
+  const {
+    lastCompletedSummary,
+    updateLastCompletedRpe,
+    navigateTo,
+    setQuickLogSheetOpen,
+  } = useSomatra();
+
+  const summary = lastCompletedSummary;
+  const [rpe, setRpe] = useState<number>(summary?.rpe ?? 7);
+
+  useEffect(() => {
+    if (summary) {
+      setRpe(summary.rpe);
+    }
+  }, [summary?.id, summary?.rpe]);
+
+  if (!summary) {
+    return null;
+  }
+
+  const zones = summary.hrZones
+    ? [
+        { label: 'Z1 Warmup', pct: summary.hrZones.z1, color: '#94A3B8' },
+        { label: 'Z2 Fat Burn', pct: summary.hrZones.z2, color: '#00D9F5' },
+        { label: 'Z3 Aerobic', pct: summary.hrZones.z3, color: '#00F5A0' },
+        { label: 'Z4 Threshold', pct: summary.hrZones.z4, color: '#F59E0B' },
+        { label: 'Z5 Peak', pct: summary.hrZones.z5, color: '#F43F5E' },
+      ]
+    : [];
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-6 py-2">
+      {/* Animated Celebration Ring Burst Header */}
+      <div className="relative overflow-hidden rounded-3xl border border-[#00F5A0]/30 bg-[#111622] p-6 text-center">
+        <motion.div
+          initial={{ scale: 0.5, opacity: 0.8 }}
+          animate={{ scale: 2.2, opacity: 0 }}
+          transition={{ duration: 1.4, ease: 'easeOut' }}
+          className="pointer-events-none absolute left-1/2 top-1/2 h-40 w-40 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#00F5A0]"
+        />
+
+        <div className="mx-auto mb-3 inline-flex items-center gap-1.5 rounded-full bg-[#00F5A0]/15 px-3.5 py-1 text-xs font-extrabold text-[#00F5A0]">
+          <Sparkles className="h-3.5 w-3.5" />
+          Session Complete · Synced to Ecosystem
+        </div>
+
+        <h1 className="text-2xl font-extrabold text-white sm:text-3xl">
+          {summary.workoutTitle}
+        </h1>
+
+        <div className="my-6 flex justify-center">
+          <GlowingRing
+            value={100}
+            size={156}
+            strokeWidth={12}
+            domain="activity"
+            centerContent={
+              <div>
+                <AnimatedNumber
+                  value={summary.caloriesBurned}
+                  className="text-3xl font-extrabold text-white"
+                />
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#00F5A0]">
+                  Active kcal
+                </p>
+              </div>
+            }
+          />
+        </div>
+
+        <div className="grid grid-cols-3 gap-3 text-center">
+          <div className="rounded-2xl bg-white/[0.04] p-3">
+            <p className="font-mono-telemetry text-lg font-extrabold text-white">
+              {formatClockTimer(summary.durationSec)}
+            </p>
+            <p className="text-[11px] text-slate-400">Total Time</p>
+          </div>
+          <div className="rounded-2xl bg-white/[0.04] p-3">
+            <p className="font-mono-telemetry text-lg font-extrabold text-rose-400">
+              {summary.avgHr !== null ? <AnimatedNumber value={summary.avgHr} suffix=" BPM" /> : '—'}
+            </p>
+            <p className="text-[11px] text-slate-400">Avg Heart Rate</p>
+          </div>
+          <div className="rounded-2xl bg-white/[0.04] p-3">
+            <p className="font-mono-telemetry text-lg font-extrabold text-amber-400">
+              {summary.maxHr !== null ? <AnimatedNumber value={summary.maxHr} suffix=" BPM" /> : '—'}
+            </p>
+            <p className="text-[11px] text-slate-400">Peak Heart Rate</p>
+          </div>
+        </div>
+      </div>
+
+      {/* HR Zone Breakdown & RPE 1-10 Effort Rating */}
+      <div className="grid gap-4 md:grid-cols-2">
+        <div className="space-y-3 rounded-2xl somatra-card p-5">
+          <h3 className="text-sm font-bold text-white">Heart Rate Zone Breakdown</h3>
+          {zones.length > 0 ? (
+            <div className="space-y-2.5">
+              {zones.map((z) => (
+                <div key={z.label} className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span className="font-semibold text-slate-300">{z.label}</span>
+                    <span className="font-mono-telemetry font-bold text-white">{z.pct}%</span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-white/8">
+                    <motion.div
+                      initial={{ width: 0 }}
+                      animate={{ width: `${z.pct}%` }}
+                      transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
+                      className="h-full rounded-full"
+                      style={{ backgroundColor: z.color }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="flex flex-col items-start justify-between gap-3 rounded-2xl bg-white/[0.03] p-4">
+              <p className="text-xs text-slate-400">
+                No wearable heart-rate telemetry recorded for this session. Duration, calories, and
+                RPE are saved to your training log.
+              </p>
+              <TactileButton
+                type="button"
+                onClick={() => navigateTo('20_settings_pro')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#EF233C]/15 px-3 py-2 text-xs font-bold text-[#EF233C]"
+              >
+                <Watch className="h-3.5 w-3.5" />
+                Connect Wearable
+              </TactileButton>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-col justify-between rounded-2xl somatra-card p-5">
+          <div>
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white">Perceived Effort (RPE 1–10)</h3>
+              <span className="rounded-full bg-[#00F5A0]/15 px-3 py-0.5 font-mono-telemetry text-sm font-extrabold text-[#00F5A0]">
+                RPE {rpe}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-slate-400">{RPE_DESCRIPTIONS[rpe]}</p>
+
+            <div className="mt-3 grid grid-cols-5 gap-1.5">
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((val) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => {
+                    setRpe(val);
+                    updateLastCompletedRpe(val);
+                  }}
+                  className={`min-h-[44px] rounded-xl font-mono-telemetry text-xs font-extrabold transition ${
+                    rpe === val
+                      ? 'grad-activity text-[#07090E]'
+                      : 'bg-white/[0.05] text-slate-300 hover:bg-white/12'
+                  }`}
+                >
+                  {val}
+                </button>
+              ))}
+            </div>
+            <input
+              type="range"
+              aria-label="Perceived effort RPE 1 to 10"
+              min={1}
+              max={10}
+              value={rpe}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setRpe(next);
+                updateLastCompletedRpe(next);
+              }}
+              className="somatra-range mt-2 w-full"
+            />
+            <div className="flex justify-between font-mono-telemetry text-[10px] text-slate-500">
+              <span>1 Easy</span>
+              <span>5 Steady</span>
+              <span>10 Max</span>
+            </div>
+          </div>
+
+          <div className="mt-5 flex flex-wrap gap-2">
+            <TactileButton
+              type="button"
+              onClick={() => navigateTo('13_calendar')}
+              className="min-h-[44px] flex-1 rounded-xl grad-activity py-3 text-xs font-extrabold text-[#07090E]"
+            >
+              View in Activity Calendar
+            </TactileButton>
+            <TactileButton
+              type="button"
+              onClick={() => setQuickLogSheetOpen(true)}
+              className="min-h-[44px] rounded-xl bg-white/8 px-3.5 py-3 text-xs font-bold text-slate-200"
+            >
+              Adjust / Quick Log
+            </TactileButton>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/**
+ * SCREEN 12: Manual / Quick Log Draggable Bottom Sheet
+ */
+export const Screen12QuickLogSheet: React.FC = () => {
+  const { isQuickLogSheetOpen, setQuickLogSheetOpen, addManualWorkoutLog } = useSomatra();
+
+  const [title, setTitle] = useState('Outdoor Zone 2 Tempo Run');
+  const [category, setCategory] = useState<WorkoutCategory>('Cardio');
+  const [durationMin, setDurationMin] = useState(35);
+  const [calories, setCalories] = useState(320);
+  const [avgHrInput, setAvgHrInput] = useState<string>('');
+  const [rpe, setRpe] = useState(6);
+  const [notes, setNotes] = useState('');
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedHr = avgHrInput.trim() ? Number(avgHrInput) : null;
+    addManualWorkoutLog({
+      workoutTitle: title,
+      category,
+      durationMin,
+      caloriesBurned: calories,
+      avgHr: parsedHr,
+      rpe,
+      notes,
+    });
+  };
+
+  return (
+    <GlassBottomSheet
+      open={isQuickLogSheetOpen}
+      onClose={() => setQuickLogSheetOpen(false)}
+      title="Manual / Quick Workout Log"
+      subtitle="Log off-app gym lifts, runs, or mobility sessions to keep Strain & Recovery accurate"
+    >
+      <form onSubmit={handleSubmit} className="space-y-3.5">
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-slate-300">
+            Session Title
+          </label>
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            required
+            className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3.5 py-2.5 text-sm text-white focus:border-[#00F5A0] focus:outline-none"
+          />
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-slate-300">Modality</label>
+          <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar sm:flex-wrap">
+            {(['Strength', 'HIIT', 'Cardio', 'Yoga', 'Mobility', 'Meditation'] as WorkoutCategory[]).map(
+              (cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategory(cat)}
+                  className={`min-h-[44px] shrink-0 rounded-full px-3.5 py-2 text-xs font-bold ${
+                    category === cat
+                      ? 'grad-activity text-[#07090E]'
+                      : 'bg-white/8 text-slate-300'
+                  }`}
+                >
+                  {cat}
+                </button>
+              )
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2.5">
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-slate-400">
+              Duration (min)
+            </label>
+            <input
+              type="number"
+              min={5}
+              max={240}
+              value={durationMin}
+              onChange={(e) => setDurationMin(Number(e.target.value))}
+              className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3 py-2 font-mono-telemetry text-sm text-white"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-slate-400">
+              Calories (kcal)
+            </label>
+            <input
+              type="number"
+              min={10}
+              max={2500}
+              value={calories}
+              onChange={(e) => setCalories(Number(e.target.value))}
+              className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3 py-2 font-mono-telemetry text-sm text-white"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-semibold text-slate-400">
+              Avg HR (optional)
+            </label>
+            <input
+              type="number"
+              min={50}
+              max={210}
+              placeholder="—"
+              value={avgHrInput}
+              onChange={(e) => setAvgHrInput(e.target.value)}
+              className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3 py-2 font-mono-telemetry text-sm text-white placeholder:text-slate-600"
+            />
+          </div>
+        </div>
+
+        <div>
+          <div className="flex justify-between text-xs">
+            <span className="font-semibold text-slate-300">Effort (RPE)</span>
+            <span className="font-mono-telemetry font-bold text-[#00F5A0]">{rpe} / 10</span>
+          </div>
+          <input
+            type="range"
+            min={1}
+            max={10}
+            value={rpe}
+            onChange={(e) => setRpe(Number(e.target.value))}
+            className="somatra-range mt-1.5 w-full"
+          />
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-slate-300">
+            Session Notes (optional)
+          </label>
+          <input
+            type="text"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="PR on 24kg kettlebell swings..."
+            className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3.5 py-2 text-xs text-white placeholder:text-slate-500"
+          />
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <TactileButton
+            type="button"
+            onClick={() => setQuickLogSheetOpen(false)}
+            className="rounded-xl bg-white/8 px-4 py-2.5 text-xs font-bold text-slate-300"
+          >
+            Cancel
+          </TactileButton>
+          <TactileButton
+            type="submit"
+            className="rounded-xl grad-activity px-5 py-2.5 text-xs font-extrabold text-[#07090E]"
+          >
+            Save Workout Log
+          </TactileButton>
+        </div>
+      </form>
+    </GlassBottomSheet>
+  );
+};

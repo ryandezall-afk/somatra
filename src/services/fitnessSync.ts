@@ -1,0 +1,1226 @@
+import { getEcosystemClient, getSession } from '../lib/ecosystem';
+import type {
+  CreatorCacheEntry,
+  CuratedDailySession,
+  DailyWellnessSnapshot,
+  FitnessVideo,
+  FollowedCreator,
+  HealthVitalsSnapshot,
+  HrZoneDistribution,
+  ManualSleepLog,
+  SavedWorkoutPlaylist,
+  SleepPatternFlag,
+  SleepSessionTelemetry,
+  SleepStageSegment,
+  SleepStageType,
+  WearableProviderId,
+  WorkoutCategory,
+  WorkoutDifficulty,
+  WorkoutLogEntry,
+} from '../types/somatra';
+import {
+  deduplicateVideosByYoutubeId,
+  deriveUploadsPlaylistId,
+  fetchCreatorUploadsFromYouTube,
+  filterCuratedPoolVideos,
+  filterValidWorkoutVideos,
+  STARTER_YOUTUBE_CATALOG,
+} from './youtubeCatalog';
+
+export const CREATOR_CACHE_TTL_DAYS = 20;
+export const CREATOR_CACHE_TTL_MS = CREATOR_CACHE_TTL_DAYS * 24 * 60 * 60 * 1000;
+
+const LOCAL_FOLLOWED_CREATORS_KEY = 'somatra_followed_creators_v1';
+const LOCAL_CREATOR_CACHE_PREFIX = 'somatra_creator_cache_v1_';
+const LOCAL_PLAYLISTS_KEY = 'somatra_playlists_v1';
+const LOCAL_MANUAL_SLEEP_KEY = 'somatra_manual_sleep_v1';
+const LOCAL_MANUAL_SLEEP_LOGS_KEY = 'somatra_manual_sleep_logs_v1';
+const LOCAL_DAILY_WELLNESS_KEY = 'somatra_daily_wellness_v1';
+const LOCAL_WORKOUT_LOG_META_KEY = 'somatra_workout_log_meta_v1';
+
+export interface StoredWorkoutLogMeta {
+  sourceType?: WorkoutLogEntry['sourceType'];
+  sessionId?: string;
+  sessionName?: string;
+  videos?: WorkoutLogEntry['videos'];
+  activityType?: string;
+  startedAt?: string;
+}
+
+function readWorkoutLogMetaMap(): Record<string, StoredWorkoutLogMeta> {
+  return safeReadLocalStorage<Record<string, StoredWorkoutLogMeta>>(LOCAL_WORKOUT_LOG_META_KEY) ?? {};
+}
+
+export function saveLocalWorkoutLogMeta(logId: string, entry: WorkoutLogEntry): void {
+  const map = readWorkoutLogMetaMap();
+  map[logId] = {
+    sourceType: entry.sourceType,
+    sessionId: entry.sessionId,
+    sessionName: entry.sessionName,
+    videos: entry.videos,
+    activityType: entry.activityType,
+    startedAt: entry.startedAt,
+  };
+  // Cap map size to 250 recent entries
+  const keys = Object.keys(map);
+  if (keys.length > 250) {
+    for (const oldKey of keys.slice(0, keys.length - 250)) {
+      delete map[oldKey];
+    }
+  }
+  safeWriteLocalStorage(LOCAL_WORKOUT_LOG_META_KEY, map);
+}
+
+export function rekeyLocalWorkoutLogMeta(oldId: string, newId: string): void {
+  if (oldId === newId) return;
+  const map = readWorkoutLogMetaMap();
+  if (map[oldId]) {
+    map[newId] = map[oldId];
+    delete map[oldId];
+    safeWriteLocalStorage(LOCAL_WORKOUT_LOG_META_KEY, map);
+  }
+}
+
+export function deleteLocalWorkoutLogMeta(logId: string): void {
+  const map = readWorkoutLogMetaMap();
+  if (logId in map) {
+    delete map[logId];
+    safeWriteLocalStorage(LOCAL_WORKOUT_LOG_META_KEY, map);
+  }
+}
+
+function safeReadLocalStorage<T>(key: string): T | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeWriteLocalStorage(key: string, value: unknown): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function isCreatorCacheFresh(
+  syncedAtIso: string | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!syncedAtIso) return false;
+  const parsed = Date.parse(syncedAtIso);
+  if (Number.isNaN(parsed)) return false;
+  return nowMs - parsed < CREATOR_CACHE_TTL_MS;
+}
+
+export function getLocalSavedPlaylists(): SavedWorkoutPlaylist[] | null {
+  return safeReadLocalStorage<SavedWorkoutPlaylist[]>(LOCAL_PLAYLISTS_KEY);
+}
+
+export function saveLocalSavedPlaylists(playlists: SavedWorkoutPlaylist[]): void {
+  safeWriteLocalStorage(LOCAL_PLAYLISTS_KEY, playlists);
+}
+
+export function getLocalFollowedCreators(): FollowedCreator[] {
+  return safeReadLocalStorage<FollowedCreator[]>(LOCAL_FOLLOWED_CREATORS_KEY) ?? [];
+}
+
+export function saveLocalFollowedCreators(creators: FollowedCreator[]): void {
+  safeWriteLocalStorage(LOCAL_FOLLOWED_CREATORS_KEY, creators);
+}
+
+export function getCachedCreatorFromLocal(channelId: string): CreatorCacheEntry | null {
+  return safeReadLocalStorage<CreatorCacheEntry>(`${LOCAL_CREATOR_CACHE_PREFIX}${channelId}`);
+}
+
+export function saveCreatorCacheToLocal(entry: CreatorCacheEntry): void {
+  safeWriteLocalStorage(`${LOCAL_CREATOR_CACHE_PREFIX}${entry.channelId}`, entry);
+}
+
+export function getLocalManualSleepLog(): ManualSleepLog | null {
+  return safeReadLocalStorage<ManualSleepLog>(LOCAL_MANUAL_SLEEP_KEY);
+}
+
+export function saveLocalManualSleepLog(log: ManualSleepLog): void {
+  safeWriteLocalStorage(LOCAL_MANUAL_SLEEP_KEY, log);
+  const existing = getLocalManualSleepLogs();
+  existing[log.sessionDate] = log;
+  safeWriteLocalStorage(LOCAL_MANUAL_SLEEP_LOGS_KEY, existing);
+}
+
+export function getLocalManualSleepLogs(): Record<string, ManualSleepLog> {
+  const map = safeReadLocalStorage<Record<string, ManualSleepLog>>(LOCAL_MANUAL_SLEEP_LOGS_KEY) ?? {};
+  const legacy = safeReadLocalStorage<ManualSleepLog>(LOCAL_MANUAL_SLEEP_KEY);
+  if (legacy && legacy.sessionDate && !map[legacy.sessionDate]) {
+    map[legacy.sessionDate] = legacy;
+  }
+  return map;
+}
+
+export function saveLocalManualSleepLogs(logs: Record<string, ManualSleepLog>): void {
+  safeWriteLocalStorage(LOCAL_MANUAL_SLEEP_LOGS_KEY, logs);
+}
+
+export function getLocalDailyWellness(dateKey: string): DailyWellnessSnapshot | null {
+  const saved = safeReadLocalStorage<DailyWellnessSnapshot>(LOCAL_DAILY_WELLNESS_KEY);
+  return saved && saved.wellnessDate === dateKey ? saved : null;
+}
+
+export function saveLocalDailyWellness(wellness: DailyWellnessSnapshot): void {
+  safeWriteLocalStorage(LOCAL_DAILY_WELLNESS_KEY, wellness);
+}
+
+/**
+ * Syncs Somatra's isolated `fitness_*` tables with Supabase whenever an authenticated
+ * `@pos/ecosystem-core` session is active (Official Cloud or Self-Hosted Custom Server).
+ * Gracefully no-ops in local Demo Mode when unauthenticated.
+ */
+export async function fetchSupabaseFitnessCatalog(): Promise<FitnessVideo[] | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+
+  const session = await getSession();
+  if (!session) return null;
+
+  const { data, error } = await supabase
+    .from('fitness_videos')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(200);
+
+  if (error || !data || data.length === 0) {
+    return null;
+  }
+
+  return filterValidWorkoutVideos(
+    data.map((row) => ({
+      id: String(row.id),
+      youtubeVideoId: String(row.youtube_video_id),
+      title: String(row.title),
+      thumbnailUrl: String(row.thumbnail_url),
+      durationSec: Number(row.duration_sec) || 1200,
+      channelTitle: String(row.channel_title),
+      channelId: String(row.channel_id ?? ''),
+      category: (row.category as WorkoutCategory) || 'Strength',
+      difficulty: (row.difficulty as WorkoutDifficulty) || 'Intermediate',
+      equipment: Array.isArray(row.equipment) ? (row.equipment as string[]) : [],
+      muscleFocus: Array.isArray(row.muscle_focus) ? (row.muscle_focus as string[]) : [],
+      estimatedCalories: Number(row.estimated_calories) || 220,
+      recoveryFit:
+        row.category === 'Yoga' || row.category === 'Mobility' || row.category === 'Meditation'
+          ? 'Active Recovery'
+          : row.category === 'HIIT'
+            ? 'Push Hard'
+            : 'Balanced',
+      tags: Array.isArray(row.tags) ? (row.tags as string[]) : [],
+      description:
+        (typeof row.metadata === 'object' &&
+          row.metadata !== null &&
+          typeof (row.metadata as Record<string, unknown>).description === 'string' &&
+          String((row.metadata as Record<string, unknown>).description)) ||
+        'Official YouTube embedded workout synced from your Supabase catalog.',
+    }))
+  );
+}
+
+/**
+ * Upserts public YouTube video metadata into Supabase `fitness_videos` (YouTube ToS compliant:
+ * stores only official video IDs and public metadata).
+ */
+export async function upsertFitnessVideosToSupabase(videos: FitnessVideo[]): Promise<boolean> {
+  if (videos.length === 0) return false;
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  if (!session?.user?.id) return false;
+
+  const unique = filterCuratedPoolVideos(deduplicateVideosByYoutubeId(videos)).filter((v) =>
+    /^[a-zA-Z0-9_-]{6,20}$/.test(v.youtubeVideoId)
+  );
+  if (unique.length === 0) return false;
+
+  const { error } = await supabase.from('fitness_videos').upsert(
+    unique.map((v) => ({
+      youtube_video_id: v.youtubeVideoId,
+      title: v.title,
+      thumbnail_url: v.thumbnailUrl,
+      duration_sec: Math.max(60, Math.round(v.durationSec || 1200)),
+      channel_title: v.channelTitle,
+      channel_id: v.channelId || null,
+      category: v.category,
+      difficulty: v.difficulty,
+      equipment: v.equipment,
+      muscle_focus: v.muscleFocus,
+      estimated_calories: Math.max(0, Math.round(v.estimatedCalories || 200)),
+      tags: v.tags,
+      metadata: {
+        description: v.description?.slice(0, 500) ?? '',
+      },
+    })),
+    { onConflict: 'youtube_video_id' }
+  );
+
+  if (error) {
+    console.warn('[SomatraSync] Failed to upsert fitness_videos:', error.message);
+  }
+  return !error;
+}
+
+export async function fetchWorkoutLogsFromSupabase(): Promise<WorkoutLogEntry[] | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const session = await getSession();
+  if (!session?.user?.id) return null;
+
+  const { data, error } = await supabase
+    .from('fitness_workout_logs')
+    .select('*')
+    .eq('user_id', session.user.id)
+    .order('completed_at', { ascending: false })
+    .limit(120);
+
+  if (error || !data) return null;
+
+  const metaMap = readWorkoutLogMetaMap();
+
+  return data.map((row) => {
+    const id = String(row.id);
+    const meta = metaMap[id];
+    const source = (row.source as 'youtube' | 'manual' | 'wearable') || 'youtube';
+    const youtubeVideoId = row.youtube_video_id ? String(row.youtube_video_id) : undefined;
+    const inferredSourceType: WorkoutLogEntry['sourceType'] =
+      meta?.sourceType ??
+      (source === 'youtube' || youtubeVideoId
+        ? meta?.videos && meta.videos.length > 1
+          ? 'session'
+          : 'youtube'
+        : 'freestyle');
+
+    return {
+      id,
+      youtubeVideoId,
+      workoutTitle: String(row.workout_title),
+      category: (row.category as WorkoutCategory) || 'Strength',
+      source,
+      sourceType: inferredSourceType,
+      sessionId: meta?.sessionId,
+      sessionName: meta?.sessionName,
+      videos: meta?.videos,
+      activityType: meta?.activityType,
+      startedAt: meta?.startedAt,
+      durationSec: Number(row.duration_sec) || 0,
+      caloriesBurned: Number(row.calories_burned) || 0,
+      avgHr: row.avg_hr != null ? Number(row.avg_hr) : null,
+      maxHr: row.max_hr != null ? Number(row.max_hr) : null,
+      hrZones:
+        row.avg_hr != null && row.hr_zones && typeof row.hr_zones === 'object'
+          ? (row.hr_zones as HrZoneDistribution)
+          : null,
+      rpe: Number(row.rpe) || 7,
+      wearableProvider: (row.wearable_provider as WearableProviderId) || null,
+      notes: row.notes ? String(row.notes) : undefined,
+      completedAt: String(row.completed_at ?? new Date().toISOString()),
+    };
+  });
+}
+
+export async function syncWorkoutLogToSupabase(entry: WorkoutLogEntry): Promise<string | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const session = await getSession();
+  if (!session?.user?.id) return null;
+
+  const inferredSourceType =
+    entry.sourceType ??
+    (entry.source === 'youtube' || entry.youtubeVideoId
+      ? entry.videos && entry.videos.length > 1
+        ? 'session'
+        : 'youtube'
+      : 'freestyle');
+
+  const fullPayload = {
+    user_id: session.user.id,
+    youtube_video_id: entry.youtubeVideoId ?? null,
+    workout_title: entry.workoutTitle,
+    category: entry.category,
+    source: entry.source,
+    source_type: inferredSourceType,
+    activity_type: entry.activityType ?? null,
+    duration_sec: entry.durationSec,
+    calories_burned: entry.caloriesBurned,
+    avg_hr: entry.avgHr ?? null,
+    max_hr: entry.maxHr ?? null,
+    hr_zones: entry.hrZones ?? {},
+    rpe: entry.rpe,
+    wearable_provider: entry.wearableProvider ?? null,
+    notes: entry.notes ?? null,
+    completed_at: entry.completedAt,
+  };
+
+  let { data, error } = await supabase
+    .from('fitness_workout_logs')
+    .insert(fullPayload)
+    .select('id')
+    .single();
+
+  // Graceful fallback if migration 008 hasn't been applied to the remote DB yet
+  if (error && (error.message.includes('source_type') || error.message.includes('activity_type'))) {
+    const { source_type: _st, activity_type: _at, ...legacyPayload } = fullPayload;
+    const retry = await supabase
+      .from('fitness_workout_logs')
+      .insert(legacyPayload)
+      .select('id')
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
+
+  if (error || !data) {
+    if (error) {
+      console.warn('[SomatraSync] Failed to insert fitness_workout_logs:', error.message);
+    }
+    return null;
+  }
+
+  return String(data.id);
+}
+
+export async function updateWorkoutLogRpeInSupabase(
+  logId: string,
+  rpe: number
+): Promise<boolean> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  if (!session?.user?.id) return false;
+
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(logId);
+  if (!isUuid) return false;
+
+  const cleanRpe = Math.max(1, Math.min(10, Math.round(rpe)));
+  const { error } = await supabase
+    .from('fitness_workout_logs')
+    .update({ rpe: cleanRpe })
+    .eq('id', logId)
+    .eq('user_id', session.user.id);
+
+  if (error) {
+    console.warn('[SomatraSync] Failed to update RPE in fitness_workout_logs:', error.message);
+  }
+  return !error;
+}
+
+export async function deleteWorkoutLogFromSupabase(logId: string): Promise<boolean> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  if (!session?.user?.id) return false;
+
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(logId);
+  if (!isUuid) return true;
+
+  const { error } = await supabase
+    .from('fitness_workout_logs')
+    .delete()
+    .eq('id', logId)
+    .eq('user_id', session.user.id);
+
+  if (error) {
+    console.warn('[SomatraSync] Failed to delete from fitness_workout_logs:', error.message);
+  }
+  return !error;
+}
+
+export async function fetchDailyWellnessFromSupabase(
+  wellnessDate: string
+): Promise<DailyWellnessSnapshot | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const session = await getSession();
+  if (!session?.user?.id) return null;
+
+  const { data, error } = await supabase
+    .from('fitness_daily_wellness')
+    .select('*')
+    .eq('user_id', session.user.id)
+    .eq('wellness_date', wellnessDate)
+    .maybeSingle();
+
+  if (error || !data) return null;
+
+  return {
+    wellnessDate: String(data.wellness_date),
+    steps: Number(data.steps) || 0,
+    stepGoal: Number(data.step_goal) || 10000,
+    distanceKm: Number(data.distance_km) || 0,
+    activeCalories: 0,
+    hydrationMl: Number(data.hydration_ml) || 0,
+    hydrationGoalMl: Number(data.hydration_goal_ml) || 2500,
+    mindfulMinutes: Number(data.mindful_minutes) || 0,
+    mindfulGoalMin: 15,
+    weightKg: data.weight_kg != null ? Number(data.weight_kg) : null,
+    hrAlerts: Array.isArray(data.hr_alerts) ? data.hr_alerts : [],
+  };
+}
+
+export async function syncDailyWellnessToSupabase(
+  wellness: DailyWellnessSnapshot
+): Promise<boolean> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  if (!session?.user?.id) return false;
+
+  const payload: Record<string, unknown> = {
+    user_id: session.user.id,
+    wellness_date: wellness.wellnessDate,
+    steps: wellness.steps,
+    step_goal: wellness.stepGoal,
+    distance_km: wellness.distanceKm,
+    hydration_ml: wellness.hydrationMl,
+    hydration_goal_ml: wellness.hydrationGoalMl,
+    mindful_minutes: wellness.mindfulMinutes,
+    hr_alerts: wellness.hrAlerts,
+  };
+  if (wellness.weightKg != null) {
+    payload.weight_kg = wellness.weightKg;
+  }
+
+  const { error } = await supabase
+    .from('fitness_daily_wellness')
+    .upsert(payload, { onConflict: 'user_id,wellness_date' });
+
+  if (error) {
+    console.warn('[SomatraSync] Failed to upsert fitness_daily_wellness:', error.message);
+  }
+  return !error;
+}
+
+export async function fetchManualSleepLogFromSupabase(
+  sessionDate: string
+): Promise<ManualSleepLog | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const session = await getSession();
+  if (!session?.user?.id) return null;
+
+  const { data, error } = await supabase
+    .from('fitness_sleep_sessions')
+    .select('*')
+    .eq('user_id', session.user.id)
+    .eq('session_date', sessionDate)
+    .maybeSingle();
+
+  if (error || !data) return null;
+
+  const ratingRaw = Number(data.subjective_rating) || Math.max(1, Math.min(5, Math.round((Number(data.sleep_score) || 60) / 20)));
+  return {
+    sessionDate: String(data.session_date),
+    bedtime: data.bedtime_label ? String(data.bedtime_label) : '23:00',
+    wakeTime: data.wake_time_label ? String(data.wake_time_label) : '07:00',
+    totalDurationMin: Number(data.total_duration_min) || 480,
+    subjectiveRating: Math.max(1, Math.min(5, ratingRaw)) as 1 | 2 | 3 | 4 | 5,
+    updatedAt: String(data.updated_at ?? new Date().toISOString()),
+  };
+}
+
+export async function fetchManualSleepLogsFromSupabase(
+  days = 28
+): Promise<Record<string, ManualSleepLog> | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const session = await getSession();
+  if (!session?.user?.id) return null;
+
+  const { data, error } = await supabase
+    .from('fitness_sleep_sessions')
+    .select('*')
+    .eq('user_id', session.user.id)
+    .eq('is_manual', true)
+    .order('session_date', { ascending: false })
+    .limit(days);
+
+  if (error || !data) return null;
+
+  const result: Record<string, ManualSleepLog> = {};
+  for (const row of data) {
+    const dateKey = String(row.session_date);
+    const ratingRaw =
+      Number(row.subjective_rating) ||
+      Math.max(1, Math.min(5, Math.round((Number(row.sleep_score) || 60) / 20)));
+    result[dateKey] = {
+      sessionDate: dateKey,
+      bedtime: row.bedtime_label ? String(row.bedtime_label) : '23:00',
+      wakeTime: row.wake_time_label ? String(row.wake_time_label) : '07:00',
+      totalDurationMin: Number(row.total_duration_min) || 480,
+      subjectiveRating: Math.max(1, Math.min(5, ratingRaw)) as 1 | 2 | 3 | 4 | 5,
+      updatedAt: String(row.updated_at ?? new Date().toISOString()),
+    };
+  }
+  return result;
+}
+
+export async function syncManualSleepLogToSupabase(log: ManualSleepLog): Promise<boolean> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  if (!session?.user?.id) return false;
+
+  const { error } = await supabase.from('fitness_sleep_sessions').upsert(
+    {
+      user_id: session.user.id,
+      session_date: log.sessionDate,
+      sleep_score: log.subjectiveRating * 20,
+      total_duration_min: log.totalDurationMin,
+      efficiency_pct: 100,
+      wearable_provider: 'manual',
+      bedtime_label: log.bedtime,
+      wake_time_label: log.wakeTime,
+      subjective_rating: log.subjectiveRating,
+      is_manual: true,
+    },
+    { onConflict: 'user_id,session_date' }
+  );
+
+  if (error) {
+    console.warn('[SomatraSync] Failed to upsert manual fitness_sleep_sessions:', error.message);
+  }
+  return !error;
+}
+
+// ============================================================================
+// REAL WEARABLE VITALS & SLEEP SESSIONS (Supabase `fitness_health_vitals` / `fitness_sleep_sessions`)
+// ============================================================================
+
+export async function fetchLatestHealthVitalsFromSupabase(
+  wearableProvider?: WearableProviderId
+): Promise<HealthVitalsSnapshot | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const session = await getSession();
+  if (!session?.user?.id) return null;
+
+  let query = supabase
+    .from('fitness_health_vitals')
+    .select('*')
+    .eq('user_id', session.user.id)
+    .order('recorded_date', { ascending: false })
+    .limit(7);
+
+  if (wearableProvider) {
+    query = query.eq('wearable_provider', wearableProvider);
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    console.warn('[SomatraSync] Failed to fetch fitness_health_vitals:', error.message);
+    return null;
+  }
+  if (!data || data.length === 0) return null;
+
+  const latest = data[0];
+  const hrvValues = data
+    .map((r) => (r.hrv_ms != null ? Number(r.hrv_ms) : null))
+    .filter((v): v is number => v !== null && !Number.isNaN(v))
+    .reverse();
+
+  const hrvMs = latest.hrv_ms != null ? Math.round(Number(latest.hrv_ms)) : 0;
+  const hrvBaselineMs =
+    hrvValues.length > 0
+      ? Math.round(hrvValues.reduce((acc, v) => acc + v, 0) / hrvValues.length)
+      : hrvMs;
+
+  return {
+    recordedDate: String(latest.recorded_date),
+    readinessScore: latest.readiness_score != null ? Number(latest.readiness_score) : 0,
+    strainScore: latest.strain_score != null ? Number(latest.strain_score) : 0,
+    hrvMs,
+    hrvBaselineMs,
+    restingHr: latest.resting_hr != null ? Number(latest.resting_hr) : 0,
+    spo2Pct: latest.spo2_pct != null ? Number(latest.spo2_pct) : 0,
+    wristTempDeltaC: latest.wrist_temp_delta_c != null ? Number(latest.wrist_temp_delta_c) : 0,
+    vo2Max: latest.vo2_max != null ? Number(latest.vo2_max) : 0,
+    respiratoryRate: latest.respiratory_rate != null ? Number(latest.respiratory_rate) : 0,
+    stressEdaScore: latest.stress_eda_score != null ? Number(latest.stress_eda_score) : 0,
+    ecgStatus: latest.ecg_status ? String(latest.ecg_status) : 'No ECG recorded',
+    hrvTrend7d: hrvValues.length >= 2 ? hrvValues : hrvMs > 0 ? [hrvMs] : [],
+  };
+}
+
+export async function syncHealthVitalsToSupabase(
+  vitals: HealthVitalsSnapshot,
+  wearableProvider: WearableProviderId
+): Promise<boolean> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  if (!session?.user?.id) return false;
+
+  const { error } = await supabase.from('fitness_health_vitals').upsert(
+    {
+      user_id: session.user.id,
+      recorded_date: vitals.recordedDate,
+      hrv_ms: vitals.hrvMs,
+      resting_hr: vitals.restingHr,
+      spo2_pct: vitals.spo2Pct,
+      wrist_temp_delta_c: vitals.wristTempDeltaC,
+      vo2_max: vitals.vo2Max,
+      respiratory_rate: vitals.respiratoryRate,
+      stress_eda_score: vitals.stressEdaScore,
+      ecg_status: vitals.ecgStatus,
+      wearable_provider: wearableProvider,
+    },
+    { onConflict: 'user_id,recorded_date,wearable_provider' }
+  );
+
+  if (error) {
+    console.warn('[SomatraSync] Failed to upsert fitness_health_vitals:', error.message);
+  }
+  return !error;
+}
+
+function mapWearableSleepRow(row: Record<string, unknown>): SleepSessionTelemetry {
+  const hypnogram: SleepStageSegment[] = Array.isArray(row.stages)
+    ? (row.stages as SleepStageSegment[])
+    : [];
+  const stageTotalsMin: Record<SleepStageType, number> = {
+    Awake: 0,
+    REM: 0,
+    Core: 0,
+    Deep: 0,
+  };
+  for (const seg of hypnogram) {
+    if (seg && seg.stage in stageTotalsMin) {
+      stageTotalsMin[seg.stage] += Number(seg.durationMin) || 0;
+    }
+  }
+
+  const avgHr = row.avg_hr != null ? Number(row.avg_hr) : 0;
+  const lowestHr = row.lowest_hr != null ? Number(row.lowest_hr) : avgHr;
+  const avgSpo2 = row.avg_spo2 != null ? Number(row.avg_spo2) : 0;
+
+  return {
+    sessionDate: String(row.session_date),
+    bedtimeLabel: row.bedtime_label ? String(row.bedtime_label) : '—',
+    wakeTimeLabel: row.wake_time_label ? String(row.wake_time_label) : '—',
+    sleepScore: Number(row.sleep_score) || 0,
+    totalDurationMin: Number(row.total_duration_min) || 0,
+    efficiencyPct: Number(row.efficiency_pct) || 0,
+    avgHr,
+    lowestHr,
+    hrDipMinuteOffset: 0,
+    avgSpo2,
+    breathingDisturbancesPerHr: 0,
+    stageTotalsMin,
+    hypnogram,
+    overnightHrCurve: avgHr > 0 && lowestHr > 0 ? [avgHr, lowestHr, avgHr] : [],
+    overnightSpo2Curve: avgSpo2 > 0 ? [avgSpo2, avgSpo2] : [],
+    flags: Array.isArray(row.flags) ? (row.flags as SleepPatternFlag[]) : [],
+  };
+}
+
+export async function fetchWearableSleepSessionsFromSupabase(
+  days = 28,
+  wearableProvider?: WearableProviderId
+): Promise<Record<string, SleepSessionTelemetry> | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const session = await getSession();
+  if (!session?.user?.id) return null;
+
+  let query = supabase
+    .from('fitness_sleep_sessions')
+    .select('*')
+    .eq('user_id', session.user.id)
+    .neq('wearable_provider', 'manual')
+    .order('session_date', { ascending: false })
+    .limit(days);
+
+  if (wearableProvider) {
+    query = query.eq('wearable_provider', wearableProvider);
+  }
+
+  const { data, error } = await query;
+  if (error || !data) return null;
+
+  const result: Record<string, SleepSessionTelemetry> = {};
+  for (const row of data) {
+    if (row.is_manual === true) continue;
+    const mapped = mapWearableSleepRow(row as Record<string, unknown>);
+    result[mapped.sessionDate] = mapped;
+  }
+  return result;
+}
+
+export async function fetchLatestWearableSleepFromSupabase(
+  wearableProvider?: WearableProviderId
+): Promise<SleepSessionTelemetry | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const session = await getSession();
+  if (!session?.user?.id) return null;
+
+  let query = supabase
+    .from('fitness_sleep_sessions')
+    .select('*')
+    .eq('user_id', session.user.id)
+    .neq('wearable_provider', 'manual')
+    .order('session_date', { ascending: false })
+    .limit(1);
+
+  if (wearableProvider) {
+    query = query.eq('wearable_provider', wearableProvider);
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    console.warn('[SomatraSync] Failed to fetch wearable fitness_sleep_sessions:', error.message);
+    return null;
+  }
+  const row = data?.[0];
+  if (!row || row.is_manual === true) return null;
+  return mapWearableSleepRow(row as Record<string, unknown>);
+}
+
+export async function syncWearableSleepToSupabase(
+  sleep: SleepSessionTelemetry,
+  wearableProvider: WearableProviderId
+): Promise<boolean> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  if (!session?.user?.id) return false;
+
+  const { error } = await supabase.from('fitness_sleep_sessions').upsert(
+    {
+      user_id: session.user.id,
+      session_date: sleep.sessionDate,
+      sleep_score: sleep.sleepScore,
+      total_duration_min: sleep.totalDurationMin,
+      efficiency_pct: sleep.efficiencyPct,
+      avg_hr: sleep.avgHr,
+      lowest_hr: sleep.lowestHr,
+      avg_spo2: sleep.avgSpo2,
+      stages: sleep.hypnogram,
+      flags: sleep.flags,
+      wearable_provider: wearableProvider,
+      bedtime_label: sleep.bedtimeLabel,
+      wake_time_label: sleep.wakeTimeLabel,
+      is_manual: false,
+    },
+    { onConflict: 'user_id,session_date' }
+  );
+
+  if (error) {
+    console.warn('[SomatraSync] Failed to upsert wearable fitness_sleep_sessions:', error.message);
+  }
+  return !error;
+}
+
+export async function fetchSavedPlaylistsFromSupabase(): Promise<SavedWorkoutPlaylist[] | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const session = await getSession();
+  if (!session?.user?.id) return null;
+
+  const { data, error } = await supabase
+    .from('fitness_saved_playlists')
+    .select('*')
+    .eq('user_id', session.user.id)
+    .order('is_favorites', { ascending: false })
+    .order('updated_at', { ascending: false });
+
+  if (error || !data) return null;
+
+  return data.map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    description: String(row.description ?? ''),
+    isFavorites: Boolean(row.is_favorites),
+    youtubeVideoIds: Array.isArray(row.youtube_video_ids)
+      ? (row.youtube_video_ids as string[])
+      : [],
+    updatedAt: String(row.updated_at ?? new Date().toISOString()),
+  }));
+}
+
+export async function syncSavedPlaylistToSupabase(
+  playlist: SavedWorkoutPlaylist
+): Promise<string | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const session = await getSession();
+  if (!session?.user?.id) return null;
+
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    playlist.id
+  );
+
+  const payload = {
+    ...(isUuid ? { id: playlist.id } : {}),
+    user_id: session.user.id,
+    name: playlist.name,
+    description: playlist.description,
+    is_favorites: Boolean(playlist.isFavorites),
+    youtube_video_ids: playlist.youtubeVideoIds,
+  };
+
+  const { data, error } = await supabase
+    .from('fitness_saved_playlists')
+    .upsert(payload)
+    .select('id')
+    .single();
+
+  if (error || !data) return null;
+  return String(data.id);
+}
+
+export async function deleteSavedPlaylistFromSupabase(playlistId: string): Promise<boolean> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  if (!session?.user?.id) return false;
+
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    playlistId
+  );
+  if (!isUuid) return true;
+
+  const { error } = await supabase
+    .from('fitness_saved_playlists')
+    .delete()
+    .eq('id', playlistId)
+    .eq('user_id', session.user.id);
+
+  return !error;
+}
+
+// ============================================================================
+// FOLLOWED CREATORS (Supabase + Local Fallback)
+// ============================================================================
+
+export async function fetchFollowedCreatorsFromSupabase(): Promise<FollowedCreator[] | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const session = await getSession();
+  if (!session?.user?.id) return null;
+
+  const { data, error } = await supabase
+    .from('fitness_followed_creators')
+    .select('*')
+    .eq('user_id', session.user.id)
+    .order('followed_at', { ascending: false });
+
+  if (error || !data) return null;
+
+  return data.map((row) => ({
+    channelId: String(row.channel_id),
+    channelTitle: String(row.channel_title),
+    thumbnailUrl: row.thumbnail_url ? String(row.thumbnail_url) : undefined,
+    followedAt: String(row.followed_at ?? new Date().toISOString()),
+  }));
+}
+
+export async function followCreatorInSupabase(creator: FollowedCreator): Promise<boolean> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  if (!session?.user?.id) return false;
+
+  const { error } = await supabase.from('fitness_followed_creators').upsert(
+    {
+      user_id: session.user.id,
+      channel_id: creator.channelId,
+      channel_title: creator.channelTitle,
+      thumbnail_url: creator.thumbnailUrl ?? null,
+      followed_at: creator.followedAt,
+    },
+    { onConflict: 'user_id,channel_id' }
+  );
+
+  return !error;
+}
+
+export async function unfollowCreatorInSupabase(channelId: string): Promise<boolean> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  if (!session?.user?.id) return false;
+
+  const { error } = await supabase
+    .from('fitness_followed_creators')
+    .delete()
+    .eq('user_id', session.user.id)
+    .eq('channel_id', channelId);
+
+  return !error;
+}
+
+// ============================================================================
+// 20-DAY TTL CREATOR METADATA CACHE (Supabase `youtube_creator_cache` + Local)
+// ============================================================================
+
+export async function getCachedCreatorFromSupabase(
+  channelId: string
+): Promise<CreatorCacheEntry | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const session = await getSession();
+  if (!session) return null;
+
+  const { data, error } = await supabase
+    .from('youtube_creator_cache')
+    .select('*')
+    .eq('channel_id', channelId)
+    .maybeSingle();
+
+  if (error || !data) return null;
+
+  const videos = Array.isArray(data.videos_json) ? (data.videos_json as FitnessVideo[]) : [];
+
+  return {
+    channelId: String(data.channel_id),
+    channelTitle: String(data.channel_title),
+    uploadsPlaylistId: data.uploads_playlist_id ? String(data.uploads_playlist_id) : null,
+    thumbnailUrl: data.thumbnail_url ? String(data.thumbnail_url) : null,
+    videos,
+    nextPageToken: data.next_page_token ? String(data.next_page_token) : null,
+    syncedAt: String(data.synced_at),
+    source: 'supabase_cache',
+  };
+}
+
+export async function saveCreatorCacheToSupabase(entry: CreatorCacheEntry): Promise<boolean> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  if (!session) return false;
+
+  const { error } = await supabase.from('youtube_creator_cache').upsert(
+    {
+      channel_id: entry.channelId,
+      channel_title: entry.channelTitle,
+      uploads_playlist_id: entry.uploadsPlaylistId ?? deriveUploadsPlaylistId(entry.channelId),
+      thumbnail_url: entry.thumbnailUrl ?? entry.videos[0]?.thumbnailUrl ?? null,
+      video_ids: entry.videos.map((v) => v.youtubeVideoId),
+      videos_json: entry.videos,
+      next_page_token: entry.nextPageToken,
+      synced_at: entry.syncedAt,
+    },
+    { onConflict: 'channel_id' }
+  );
+
+  return !error;
+}
+
+/**
+ * Loads a Creator Profile's videos using the 20-day TTL cache strategy:
+ * - If not forcing a refresh and not loading page 2+, checks Supabase `youtube_creator_cache`
+ *   then localStorage. If `synced_at` is < 20 days old, serves directly (0 YouTube quota).
+ * - Otherwise fetches via `playlistItems.list` (`UC` -> `UU`, 1 quota unit) + `videos.list` (1 unit),
+ *   persists the refreshed cache to Supabase + `fitness_videos` + localStorage.
+ */
+export async function loadCreatorProfileVideos(
+  channelId: string,
+  channelTitle: string,
+  options?: {
+    forceRefresh?: boolean;
+    pageToken?: string;
+    existingVideos?: FitnessVideo[];
+    knownCatalogVideos?: FitnessVideo[];
+  }
+): Promise<CreatorCacheEntry> {
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const pageToken = options?.pageToken;
+
+  // 1. Serve directly from 20-day cache if initial load & not forced (always filter Shorts)
+  if (!forceRefresh && !pageToken) {
+    const supabaseCached = await getCachedCreatorFromSupabase(channelId);
+    if (supabaseCached && isCreatorCacheFresh(supabaseCached.syncedAt)) {
+      const cleanVideos = filterValidWorkoutVideos(supabaseCached.videos);
+      if (cleanVideos.length > 0) {
+        const cleanEntry: CreatorCacheEntry = {
+          ...supabaseCached,
+          videos: cleanVideos,
+          source: 'supabase_cache',
+        };
+        saveCreatorCacheToLocal(cleanEntry);
+        return cleanEntry;
+      }
+    }
+
+    const localCached = getCachedCreatorFromLocal(channelId);
+    if (localCached && isCreatorCacheFresh(localCached.syncedAt)) {
+      const cleanVideos = filterValidWorkoutVideos(localCached.videos);
+      if (cleanVideos.length > 0) {
+        return { ...localCached, videos: cleanVideos, source: 'local_cache' };
+      }
+    }
+  }
+
+  // 2. Fetch live from YouTube (playlistItems.list preferred -> search fallback)
+  try {
+    const live = await fetchCreatorUploadsFromYouTube(channelId, {
+      channelTitle,
+      pageToken,
+      maxResults: 50,
+    });
+
+    if (live.videos.length > 0) {
+      const mergedVideos = pageToken
+        ? deduplicateVideosByYoutubeId([...(options?.existingVideos ?? []), ...live.videos])
+        : live.videos;
+
+      const entry: CreatorCacheEntry = {
+        channelId,
+        channelTitle: live.videos[0]?.channelTitle || channelTitle,
+        uploadsPlaylistId: live.uploadsPlaylistId,
+        thumbnailUrl: live.videos[0]?.thumbnailUrl ?? null,
+        videos: mergedVideos,
+        nextPageToken: live.nextPageToken,
+        syncedAt: new Date().toISOString(),
+        source: 'youtube_live',
+      };
+
+      saveCreatorCacheToLocal(entry);
+      void saveCreatorCacheToSupabase(entry);
+      void upsertFitnessVideosToSupabase(live.videos);
+      return entry;
+    }
+  } catch {
+    // Fall through to stale cache or starter catalog fallback
+  }
+
+  // 3. Fallback to any cached entry or matching catalog videos
+  const fallbackLocal = getCachedCreatorFromLocal(channelId);
+  if (fallbackLocal && fallbackLocal.videos.length > 0) {
+    return fallbackLocal;
+  }
+
+  const catalogPool = options?.knownCatalogVideos ?? STARTER_YOUTUBE_CATALOG;
+  const matching = catalogPool.filter(
+    (v) =>
+      (channelId && v.channelId === channelId) ||
+      v.channelTitle.toLowerCase() === channelTitle.toLowerCase()
+  );
+
+  return {
+    channelId,
+    channelTitle,
+    uploadsPlaylistId: deriveUploadsPlaylistId(channelId),
+    thumbnailUrl: matching[0]?.thumbnailUrl ?? null,
+    videos: matching,
+    nextPageToken: null,
+    syncedAt: new Date().toISOString(),
+    source: 'starter_fallback',
+  };
+}
+
+// ============================================================================
+// DAILY PLATFORM CURATED SESSIONS SYNC & SEARCH
+// ============================================================================
+
+export async function syncCuratedSessionsToSupabase(
+  sessions: CuratedDailySession[]
+): Promise<boolean> {
+  if (sessions.length === 0) return false;
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  if (!session?.user?.id) return false;
+
+  // Ensure referenced videos exist in fitness_videos metadata catalog
+  const allVideos = deduplicateVideosByYoutubeId(sessions.flatMap((s) => s.videos));
+  if (allVideos.length > 0) {
+    await upsertFitnessVideosToSupabase(allVideos);
+  }
+
+  // Insert platform-curated sessions (`is_platform_curated = true`, `user_id = null`)
+  // Uses ignoreDuplicates so existing platform sessions are read-only and never overwritten
+  const { error } = await supabase.from('fitness_curated_sessions').insert(
+    sessions.map((s) => ({
+      user_id: null,
+      is_platform_curated: true,
+      session_date: s.dateKey,
+      category: s.category,
+      slot_index: s.slotIndex,
+      title: s.title,
+      subtitle: s.subtitle,
+      description: s.description,
+      difficulty: s.difficulty,
+      total_duration_sec: s.totalDurationSec,
+      total_estimated_calories: s.totalEstimatedCalories,
+      youtube_video_ids: s.videos.map((v) => v.youtubeVideoId),
+    }))
+  );
+
+  // Unique violation (23505) means today's platform sessions are already seeded — treat as success
+  if (error && error.code !== '23505') {
+    console.warn('[SomatraSync] Failed to insert fitness_curated_sessions:', error.message);
+    return false;
+  }
+  return true;
+}
+
+export async function fetchPlatformCuratedSessionsFromSupabase(
+  knownVideos: FitnessVideo[]
+): Promise<CuratedDailySession[] | null> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return null;
+  const session = await getSession();
+  if (!session) return null;
+
+  const { data, error } = await supabase
+    .from('fitness_curated_sessions')
+    .select('*')
+    .eq('is_platform_curated', true)
+    .order('session_date', { ascending: false })
+    .limit(60);
+
+  if (error || !data || data.length === 0) return null;
+
+  const videoMap = new Map<string, FitnessVideo>();
+  for (const v of STARTER_YOUTUBE_CATALOG) videoMap.set(v.youtubeVideoId, v);
+  for (const v of knownVideos) videoMap.set(v.youtubeVideoId, v);
+
+  const hydrated: CuratedDailySession[] = [];
+  for (const row of data) {
+    const ids = Array.isArray(row.youtube_video_ids)
+      ? (row.youtube_video_ids as string[])
+      : [];
+    const resolvedVideos = ids
+      .map((ytId) => videoMap.get(ytId))
+      .filter((v): v is FitnessVideo => Boolean(v));
+    if (resolvedVideos.length < 2) continue;
+
+    const totalDurationSec =
+      Number(row.total_duration_sec) ||
+      resolvedVideos.reduce((acc, v) => acc + v.durationSec, 0);
+    const totalEstimatedCalories =
+      Number(row.total_estimated_calories) ||
+      resolvedVideos.reduce((acc, v) => acc + v.estimatedCalories, 0);
+
+    hydrated.push({
+      id: String(row.id),
+      dateKey: String(row.session_date),
+      category: (row.category as WorkoutCategory) || 'HIIT',
+      slotIndex: (Number(row.slot_index) || 0) as 0 | 1 | 2,
+      title: String(row.title),
+      subtitle: String(row.subtitle ?? `Daily ${row.category} Session`),
+      description: String(row.description ?? ''),
+      difficulty: (row.difficulty as WorkoutDifficulty) || 'Intermediate',
+      isPlatformCurated: true,
+      isMultiVideoFlow: resolvedVideos.length >= 2,
+      videos: resolvedVideos,
+      totalDurationSec,
+      totalEstimatedCalories,
+    });
+  }
+
+  return hydrated;
+}

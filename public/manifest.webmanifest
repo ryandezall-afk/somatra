@@ -1,0 +1,17 @@
+{
+  "name": "Somatra",
+  "short_name": "Somatra",
+  "description": "Device-agnostic Fitness & Complete Health companion app for the Power of Simple ecosystem",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0A0C10",
+  "theme_color": "#0A0C10",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

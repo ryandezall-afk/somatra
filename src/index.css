@@ -1,0 +1,354 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Somatra Obsidian Surfaces */
+    --bg-base: #0A0C10;
+    --bg-elevated: #111622;
+    --bg-elevated-hover: #161D2D;
+    --border-subtle: rgba(255, 255, 255, 0.08);
+    --border-active: rgba(0, 245, 160, 0.42);
+
+    /* Domain Accents */
+    --activity-start: #00F5A0;
+    --activity-end: #00D9F5;
+    --sleep-start: #6366F1;
+    --sleep-end: #A855F7;
+    --vitals-start: #FB7185;
+    --vitals-end: #F43F5E;
+    --readiness-amber: #F59E0B;
+
+    /* Native Safe Areas */
+    --safe-top: max(env(safe-area-inset-top, 0px), 0px);
+    --safe-bottom: max(env(safe-area-inset-bottom, 0px), 0px);
+    --safe-left: max(env(safe-area-inset-left, 0px), 0px);
+    --safe-right: max(env(safe-area-inset-right, 0px), 0px);
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--bg-base);
+    color: #F8FAFC;
+    -webkit-tap-highlight-color: transparent;
+    color-scheme: dark;
+    overflow-x: clip;
+    max-width: 100%;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--bg-base);
+    overflow-x: clip;
+    max-width: 100%;
+    overscroll-behavior-y: none;
+  }
+}
+
+.font-mono-telemetry {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Obsidian Ambient Backdrop */
+.somatra-ambient-bg {
+  background:
+    radial-gradient(circle at 12% 6%, rgba(239, 35, 60, 0.08) 0%, transparent 40%),
+    radial-gradient(circle at 88% 14%, rgba(99, 102, 241, 0.07) 0%, transparent 42%),
+    radial-gradient(circle at 84% 88%, rgba(239, 35, 60, 0.05) 0%, transparent 40%),
+    #0A0C10;
+}
+
+/* Elevated Cards & Frosted Glass Surfaces */
+.somatra-card {
+  background: #111622;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.65);
+}
+
+.somatra-card-interactive {
+  background: #111622;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+.somatra-card-interactive:hover {
+  background: #151C2B;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.somatra-glass {
+  background: rgba(17, 22, 34, 0.74);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.somatra-glass-strong {
+  background: rgba(11, 15, 24, 0.86);
+  backdrop-filter: blur(28px);
+  -webkit-backdrop-filter: blur(28px);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+/* Domain Gradients */
+.grad-activity {
+  background: linear-gradient(135deg, #00F5A0 0%, #00D9F5 100%);
+}
+
+.grad-sleep {
+  background: linear-gradient(135deg, #6366F1 0%, #A855F7 100%);
+}
+
+.grad-vitals {
+  background: linear-gradient(135deg, #FB7185 0%, #F43F5E 100%);
+}
+
+.grad-readiness {
+  background: linear-gradient(135deg, #F59E0B 0%, #FBBF24 100%);
+}
+
+.text-grad-activity {
+  background: linear-gradient(135deg, #00F5A0 0%, #00D9F5 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.text-grad-sleep {
+  background: linear-gradient(135deg, #818CF8 0%, #C084FC 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.text-grad-vitals {
+  background: linear-gradient(135deg, #FB7185 0%, #F43F5E 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+/* Shimmer Skeleton Animation */
+@keyframes somatra-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.somatra-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.03) 25%,
+    rgba(255, 255, 255, 0.09) 50%,
+    rgba(255, 255, 255, 0.03) 75%
+  );
+  background-size: 200% 100%;
+  animation: somatra-shimmer 1.8s infinite linear;
+}
+
+/* Liquid Wave Animation for Hydration Tracker */
+@keyframes somatra-wave {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.somatra-liquid-wave {
+  animation: somatra-wave 4.2s linear infinite;
+}
+
+/* Safe-Area Helpers */
+.pt-safe {
+  padding-top: var(--safe-top);
+}
+
+.pb-safe {
+  padding-bottom: var(--safe-bottom);
+}
+
+.px-safe {
+  padding-left: max(1rem, var(--safe-left));
+  padding-right: max(1rem, var(--safe-right));
+}
+
+.pb-safe-sheet {
+  padding-bottom: calc(1.75rem + var(--safe-bottom));
+}
+
+.main-safe-bottom {
+  padding-bottom: calc(104px + var(--safe-bottom));
+}
+
+.main-safe-bottom-mini {
+  padding-bottom: calc(180px + var(--safe-bottom));
+}
+
+.mini-player-safe-bottom {
+  bottom: calc(88px + var(--safe-bottom));
+}
+
+/* Tablet Landscape & Wide Side-by-Side Workout Player Grid */
+.workout-player-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+@media (min-width: 768px) and (orientation: landscape), (min-width: 1024px) {
+  .workout-player-grid {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    align-items: start;
+    gap: 1.25rem;
+  }
+}
+
+/* Bulletproof YouTube IFrame Player fill inside 16:9 stage */
+.somatra-yt-stage,
+.somatra-yt-stage > div {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.somatra-yt-stage iframe {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  border: 0 !important;
+  display: block !important;
+}
+
+/* Subtle Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.18);
+  border-radius: 999px;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+/* Range Input for RPE & Filters (44px accessible touch target) */
+input[type='range'].somatra-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+  min-height: 44px;
+  padding: 12px 0;
+  touch-action: pan-y;
+}
+
+input[type='range'].somatra-range::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+input[type='range'].somatra-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: #00F5A0;
+  border: 2px solid #07090E;
+  margin-top: -9px;
+  box-shadow: 0 0 14px rgba(0, 245, 160, 0.6);
+}
+
+input[type='range'].somatra-range::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+input[type='range'].somatra-range::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: #00F5A0;
+  border: 2px solid #07090E;
+  box-shadow: 0 0 14px rgba(0, 245, 160, 0.6);
+}
+
+/* Crimson Pulse Range Input for Onboarding Calibration */
+input[type='range'].somatra-range-crimson {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+  min-height: 44px;
+  padding: 12px 0;
+  touch-action: pan-y;
+}
+
+input[type='range'].somatra-range-crimson::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    #EF233C 0%,
+    #EF233C var(--range-progress, 0%),
+    rgba(255, 255, 255, 0.14) var(--range-progress, 0%),
+    rgba(255, 255, 255, 0.14) 100%
+  );
+}
+
+input[type='range'].somatra-range-crimson::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #FFFFFF;
+  border: 2.5px solid #EF233C;
+  margin-top: -8px;
+  box-shadow: 0 0 12px rgba(239, 35, 60, 0.45);
+}
+
+input[type='range'].somatra-range-crimson::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+input[type='range'].somatra-range-crimson::-moz-range-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: #EF233C;
+}
+
+input[type='range'].somatra-range-crimson::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #FFFFFF;
+  border: 2.5px solid #EF233C;
+  box-shadow: 0 0 12px rgba(239, 35, 60, 0.45);
+}

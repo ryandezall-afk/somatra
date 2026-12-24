@@ -1,0 +1,40 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+dist-ssr/
+src-tauri/target/
+src-tauri/gen/
+.vite/
+.cache/
+coverage/
+
+# Environment files (never commit real secrets)
+.env
+.env.local
+.env.*.local
+.env.production
+.env.*
+!.env.example
+*.local
+
+# Android & mobile signing keystores / credentials
+*.jks
+*.keystore
+key.properties
+google-services.json
+GoogleService-Info.plist
+*.p12
+*.mobileprovision
+
+# Local IDE caches & OS files
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+*.log
