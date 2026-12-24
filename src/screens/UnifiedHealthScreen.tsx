@@ -434,6 +434,7 @@ const HealthSleepSection: React.FC<{
     hasSensor,
     isDemoMode,
     isWearableConnected,
+    openProPaywall,
     navigateTo,
   } = useSomatra();
   const hasPro = useEntitlement('pro');
@@ -760,9 +761,19 @@ const HealthSleepSection: React.FC<{
                 : 'Awake · REM · Core · Deep timeline'}
             </p>
           </div>
-          <span className="rounded-full bg-white/[0.05] px-2.5 py-0.5 text-[10px] font-bold text-slate-400 ring-1 ring-white/8">
-            {hasWearableStages ? 'Wearable Synced' : 'Wearable Sensor'}
-          </span>
+          {!hasPro ? (
+            <button
+              type="button"
+              onClick={() => openProPaywall('Sleep Stages & Hypnogram')}
+              className="rounded-full bg-[#EF233C]/15 px-3 py-1 text-[10px] font-extrabold uppercase tracking-wider text-[#EF233C] ring-1 ring-[#EF233C]/35 transition hover:bg-[#EF233C]/25"
+            >
+              Pro · Unlock Stages
+            </button>
+          ) : (
+            <span className="rounded-full bg-white/[0.05] px-2.5 py-0.5 text-[10px] font-bold text-slate-400 ring-1 ring-white/8">
+              {hasWearableStages ? 'Wearable Synced' : 'Wearable Sensor'}
+            </span>
+          )}
         </div>
 
         {/* Hypnogram Timeline Grid */}
@@ -1081,10 +1092,10 @@ const HealthSleepSection: React.FC<{
           {!hasPro && (
             <button
               type="button"
-              onClick={() => navigateTo('20_settings_pro')}
-              className="rounded-full bg-white/8 px-3 py-1 text-[11px] font-bold text-slate-200 ring-1 ring-white/10 hover:bg-white/14"
+              onClick={() => openProPaywall('Overnight Diagnostics & Alerts')}
+              className="rounded-full bg-[#EF233C]/15 px-3 py-1 text-[11px] font-extrabold text-[#EF233C] ring-1 ring-[#EF233C]/35 transition hover:bg-[#EF233C]/25"
             >
-              Pro / Self-Host History
+              Unlock with Pro
             </button>
           )}
         </div>

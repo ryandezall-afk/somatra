@@ -37,6 +37,7 @@ import {
 } from '../lib/ecosystem';
 import { useSomatra } from '../state/SomatraContext';
 import {
+  isNativePurchasesPlatform,
   setLocalProSubscriptionFlag,
   useEntitlementDetails,
 } from '../services/entitlement';
@@ -710,6 +711,8 @@ export const Screen19ProfileWearables: React.FC = () => {
     friendRequests,
     sendFriendInvite,
     respondToFriendInvite,
+    isPro,
+    openProPaywall,
     navigateTo,
   } = useSomatra();
 
@@ -830,6 +833,56 @@ export const Screen19ProfileWearables: React.FC = () => {
           <span>Settings</span>
         </TactileButton>
       </div>
+
+      {/* Somatra Pro Banner (Profile) */}
+      {isPro ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#EF233C]/30 bg-[#11141B] px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EF233C]/15 px-2.5 py-1 text-[11px] font-extrabold text-[#EF233C]">
+              <Crown className="h-3.5 w-3.5" />
+              Somatra Pro Active
+            </span>
+            <span className="text-xs text-slate-400">Full biometrics &amp; BLE HR unlocked</span>
+          </div>
+          <a
+            href="https://play.google.com/store/account/subscriptions"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-xs font-bold text-slate-300 underline-offset-2 transition hover:text-white hover:underline"
+          >
+            Manage Subscription
+          </a>
+        </div>
+      ) : (
+        <div className="relative overflow-hidden rounded-2xl border border-[#EF233C]/35 bg-[#11141B] p-4">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -right-10 -top-10 h-32 w-32 rounded-full bg-[#EF233C]/20 blur-2xl"
+          />
+          <div className="relative flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#EF233C]">
+                <Crown className="h-3.5 w-3.5" />
+                Somatra Pro
+              </div>
+              <p className="mt-0.5 text-sm font-extrabold text-white">
+                Unlock Full Biometrics &amp; Live BLE Heart Rate
+              </p>
+              <p className="text-[11px] text-slate-400">
+                Sleep stages, 7-day Health Connect sync &amp; +30% Intensity XP
+              </p>
+            </div>
+            <TactileButton
+              type="button"
+              onClick={() => openProPaywall()}
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-[#EF233C] px-4 py-2 text-xs font-extrabold text-white shadow-md shadow-[#EF233C]/30"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Upgrade to Pro
+            </TactileButton>
+          </div>
+        </div>
+      )}
 
       {/* League Banner Card */}
       <div className="relative overflow-hidden rounded-3xl border border-white/10 bg-[#11141B] p-5">
@@ -1191,6 +1244,8 @@ export const Screen20SettingsPro: React.FC = () => {
     setCustomServerSheetOpen,
     isDevMode,
     setDevMode,
+    isPro,
+    openProPaywall,
     navigateTo,
     signOutAccount,
   } = useSomatra();
@@ -1474,18 +1529,19 @@ export const Screen20SettingsPro: React.FC = () => {
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-1.5 rounded-full bg-[#EF233C]/15 px-3 py-1 text-[11px] font-extrabold text-[#EF233C]">
               <Crown className="h-3.5 w-3.5" />
-              Somatra Pro
+              {isPro ? 'Somatra Pro Active' : 'Somatra Pro'}
             </div>
             <h2 className="text-base font-extrabold text-white">
               {entitlement.reason === 'self_hosted_bypass'
                 ? 'Unlocked via Self-Hosted Server'
-                : entitlement.granted
-                  ? 'Somatra Pro Active'
-                  : 'Deep Sleep Diagnostics & 90-Day Baselines'}
+                : isPro
+                  ? 'Full Biometrics & Live Telemetry Unlocked'
+                  : 'Unlock Full Biometrics & Live Telemetry'}
             </h2>
             <p className="max-w-xl text-xs leading-relaxed text-slate-400">
-              Guided workouts and freestyle tracking are always free. Pro supports official cloud
-              sync and is automatically unlocked when self-hosting.
+              Guided YouTube workouts, freestyle GPS tracking, manual sleep logs, leagues &amp;
+              achievements are always free. Pro unlocks sleep stages, Health Connect sync, and live
+              BLE heart rate zones.
             </p>
           </div>
 
@@ -1494,14 +1550,34 @@ export const Screen20SettingsPro: React.FC = () => {
               <ShieldCheck className="h-4 w-4 text-[#EF233C]" />
               Self-Host Bypass Active
             </div>
+          ) : isPro ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href="https://play.google.com/store/account/subscriptions"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-white/12 bg-white/8 px-4 py-2 text-xs font-bold text-white transition hover:bg-white/14"
+              >
+                Manage Subscription
+              </a>
+              {!isNativePurchasesPlatform() && (
+                <TactileButton
+                  type="button"
+                  onClick={() => setLocalProSubscriptionFlag(false)}
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#0A0C10] px-3.5 py-2 text-xs font-bold text-slate-300 hover:text-white"
+                >
+                  Reset Free Tier
+                </TactileButton>
+              )}
+            </div>
           ) : (
             <TactileButton
               type="button"
-              onClick={() => setLocalProSubscriptionFlag(!entitlement.granted)}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#EF233C] px-4 py-2 text-xs font-extrabold text-white"
+              onClick={() => openProPaywall()}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#EF233C] px-4 py-2 text-xs font-extrabold text-white shadow-md shadow-[#EF233C]/30"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              {entitlement.granted ? 'Reset Free Tier' : 'Preview Pro Unlock'}
+              Upgrade to Pro
             </TactileButton>
           )}
         </div>

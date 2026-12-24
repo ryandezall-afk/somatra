@@ -6,6 +6,7 @@ import { ScreenTransition } from './components/motion/MotionPrimitives';
 import { AppShell } from './components/layout/AppShell';
 import { CustomServerSheet } from './components/shared/CustomServerSheet';
 import { AddToSessionSheet } from './components/shared/AddToSessionSheet';
+import { SomatraProPaywallSheet } from './components/shared/SomatraProPaywallSheet';
 import {
   Screen01Welcome,
   Screen02Goals,
@@ -132,6 +133,7 @@ const ScreenRouter: React.FC = () => {
       <Screen12QuickLogSheet />
       <CustomServerSheet />
       <AddToSessionSheet />
+      <SomatraProPaywallSheet />
     </AppShell>
   );
 };

@@ -75,6 +75,8 @@ export const TrackScreen: React.FC = () => {
     bleHrState,
     connectBleHrSensor,
     disconnectBleHrSensor,
+    isPro,
+    openProPaywall,
     logFreestyleWorkout,
     pendingTrackLaunch,
     clearPendingTrackLaunch,
@@ -230,6 +232,10 @@ export const TrackScreen: React.FC = () => {
   };
 
   const handleToggleBleHr = () => {
+    if (!isPro) {
+      openProPaywall('Live BLE Heart Rate & Zones');
+      return;
+    }
     if (bleHrState.status === 'connected') {
       void disconnectBleHrSensor();
     } else {

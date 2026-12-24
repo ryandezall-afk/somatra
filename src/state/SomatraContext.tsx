@@ -60,6 +60,16 @@ import {
   type BleHrState,
 } from '../services/liveMetricsService';
 import {
+  configureRevenueCat,
+  DEFAULT_WEB_OFFERINGS,
+  fetchRevenueCatOfferings,
+  purchaseRevenueCatPackage,
+  restoreRevenueCatPurchases,
+  useEntitlement,
+  type PurchaseActionResult,
+  type SomatraOfferingPackage,
+} from '../services/entitlement';
+import {
   deleteLocalWorkoutLogMeta,
   deleteSavedPlaylistFromSupabase,
   deleteWorkoutLogFromSupabase,
@@ -396,6 +406,16 @@ export interface SomatraContextValue {
   bleHrState: BleHrState;
   connectBleHrSensor: () => Promise<BleHrState>;
   disconnectBleHrSensor: () => Promise<void>;
+  // Somatra Pro & RevenueCat Billing
+  isPro: boolean;
+  proOfferings: SomatraOfferingPackage[];
+  proPaywallOpen: boolean;
+  proPaywallFeatureLabel: string | null;
+  openProPaywall: (featureLabel?: string) => void;
+  closeProPaywall: () => void;
+  fetchOfferings: () => Promise<SomatraOfferingPackage[]>;
+  purchasePro: (packageIdentifier: string) => Promise<PurchaseActionResult>;
+  restorePurchases: () => Promise<PurchaseActionResult>;
   hasSensor: (capability: SensorCapabilityKey) => boolean;
   sleepTelemetry: SleepSessionTelemetry | null;
   wearableSleepSessions: Record<string, SleepSessionTelemetry>;
@@ -612,6 +632,10 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
   const [healthConnectStatusMessage, setHealthConnectStatusMessage] = useState<string | null>(null);
   const [bleHrState, setBleHrState] = useState<BleHrState>(() => bleHrManager.getState());
+  const isPro = useEntitlement('pro');
+  const [proOfferings, setProOfferings] = useState<SomatraOfferingPackage[]>(DEFAULT_WEB_OFFERINGS);
+  const [proPaywallOpen, setProPaywallOpen] = useState<boolean>(false);
+  const [proPaywallFeatureLabel, setProPaywallFeatureLabel] = useState<string | null>(null);
 
   // Strict rule: simulated wearable telemetry is ONLY active in Demo Mode or when a wearable is explicitly connected
   const hasTelemetry = isDemoMode || isWearableConnected;
@@ -1124,6 +1148,53 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const disconnectBleHrSensor = useCallback(async (): Promise<void> => {
     await bleHrManager.disconnect();
+  }, []);
+
+  // Configure RevenueCat on native Android once authenticated
+  useEffect(() => {
+    if (!session?.user?.id) return;
+    void configureRevenueCat(session.user.id);
+  }, [session?.user?.id]);
+
+  const fetchOfferings = useCallback(async (): Promise<SomatraOfferingPackage[]> => {
+    const pkgs = await fetchRevenueCatOfferings();
+    setProOfferings(pkgs);
+    return pkgs;
+  }, []);
+
+  const openProPaywall = useCallback(
+    (featureLabel?: string) => {
+      setProPaywallFeatureLabel(featureLabel ?? null);
+      setProPaywallOpen(true);
+      void fetchOfferings();
+    },
+    [fetchOfferings]
+  );
+
+  const closeProPaywall = useCallback(() => {
+    setProPaywallOpen(false);
+    setProPaywallFeatureLabel(null);
+  }, []);
+
+  const purchasePro = useCallback(
+    async (packageIdentifier: string): Promise<PurchaseActionResult> => {
+      const res = await purchaseRevenueCatPackage(packageIdentifier);
+      if (res.success && res.isPro) {
+        setProPaywallOpen(false);
+        setProPaywallFeatureLabel(null);
+      }
+      return res;
+    },
+    []
+  );
+
+  const restorePurchases = useCallback(async (): Promise<PurchaseActionResult> => {
+    const res = await restoreRevenueCatPurchases();
+    if (res.success && res.isPro) {
+      setProPaywallOpen(false);
+      setProPaywallFeatureLabel(null);
+    }
+    return res;
   }, []);
 
   useEffect(() => {
@@ -2407,6 +2478,15 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     bleHrState,
     connectBleHrSensor,
     disconnectBleHrSensor,
+    isPro,
+    proOfferings,
+    proPaywallOpen,
+    proPaywallFeatureLabel,
+    openProPaywall,
+    closeProPaywall,
+    fetchOfferings,
+    purchasePro,
+    restorePurchases,
     hasSensor,
     sleepTelemetry,
     wearableSleepSessions,

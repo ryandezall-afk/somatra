@@ -1,4 +1,9 @@
 import { useEffect, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import type {
+  CustomerInfo,
+  PurchasesPackage,
+} from '@revenuecat/purchases-capacitor';
 import {
   isSelfHostedCustomServerActive,
   somatraPersistentStorage,
@@ -15,7 +20,85 @@ export interface EntitlementState {
   revenueCatConfigured: boolean;
 }
 
+export interface SomatraOfferingPackage {
+  identifier: string;
+  packageType: 'annual' | 'monthly';
+  title: string;
+  priceString: string;
+  periodLabel: string;
+  monthlyEquivalentString: string;
+  savingsBadge?: string;
+  trialCopy?: string;
+  rawPackage?: PurchasesPackage;
+}
+
+export interface PurchaseActionResult {
+  success: boolean;
+  isPro: boolean;
+  cancelled?: boolean;
+  message?: string;
+}
+
+export const DEFAULT_WEB_OFFERINGS: SomatraOfferingPackage[] = [
+  {
+    identifier: '$rc_annual',
+    packageType: 'annual',
+    title: 'Annual Plan',
+    priceString: '$59.99',
+    periodLabel: '/yr',
+    monthlyEquivalentString: '$4.99/mo · billed annually',
+    savingsBadge: 'SAVE 37% · BEST VALUE',
+    trialCopy: '7-day free trial, cancel anytime',
+  },
+  {
+    identifier: '$rc_monthly',
+    packageType: 'monthly',
+    title: 'Monthly Plan',
+    priceString: '$7.99',
+    periodLabel: '/mo',
+    monthlyEquivalentString: 'Flexible monthly billing · cancel anytime',
+  },
+];
+
 const proListeners = new Set<() => void>();
+let nativeProEntitlementActive = false;
+let revenueCatInitializedForUser: string | null = null;
+let cachedNativePackages = new Map<string, PurchasesPackage>();
+
+function notifyProListeners(): void {
+  for (const listener of proListeners) {
+    listener();
+  }
+}
+
+export function isNativePurchasesPlatform(): boolean {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
+function readRevenueCatApiKey(): string {
+  try {
+    const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    const platform = Capacitor.getPlatform();
+    if (platform === 'ios') {
+      return (
+        env?.VITE_REVENUECAT_APPLE_API_KEY?.trim() ||
+        env?.VITE_REVENUECAT_PUBLIC_KEY?.trim() ||
+        ''
+      );
+    }
+    return (
+      env?.VITE_REVENUECAT_GOOGLE_API_KEY?.trim() ||
+      env?.VITE_REVENUECAT_PUBLIC_KEY?.trim() ||
+      ''
+    );
+  } catch {
+    return '';
+  }
+}
 
 export function isRevenueCatConfigured(): boolean {
   try {
@@ -40,8 +123,236 @@ export function setLocalProSubscriptionFlag(enabled: boolean): void {
   } else {
     somatraPersistentStorage.removeItem(PRO_STORAGE_KEY);
   }
-  for (const listener of proListeners) {
-    listener();
+  notifyProListeners();
+}
+
+function applyNativeCustomerInfo(customerInfo: CustomerInfo | null | undefined): boolean {
+  const active = Boolean(customerInfo?.entitlements?.active?.['pro']);
+  nativeProEntitlementActive = active;
+  notifyProListeners();
+  return active;
+}
+
+/**
+ * Configures RevenueCat on native Android/iOS once a Supabase user ID is available.
+ * Gracefully no-ops on Web without importing native modules.
+ */
+export async function configureRevenueCat(appUserId?: string | null): Promise<boolean> {
+  if (!isNativePurchasesPlatform()) return false;
+
+  const apiKey = readRevenueCatApiKey();
+  if (!apiKey) return false;
+
+  const normalizedUserId = appUserId?.trim() || 'anonymous';
+  try {
+    const { Purchases } = await import('@revenuecat/purchases-capacitor');
+
+    if (revenueCatInitializedForUser === null) {
+      await Purchases.configure({
+        apiKey,
+        appUserID: appUserId?.trim() || undefined,
+      });
+      revenueCatInitializedForUser = normalizedUserId;
+    } else if (
+      appUserId?.trim() &&
+      revenueCatInitializedForUser !== normalizedUserId
+    ) {
+      await Purchases.logIn({ appUserID: appUserId.trim() });
+      revenueCatInitializedForUser = normalizedUserId;
+    }
+
+    const { customerInfo } = await Purchases.getCustomerInfo();
+    return applyNativeCustomerInfo(customerInfo);
+  } catch (err) {
+    console.warn('[RevenueCat] configure failed:', err);
+    return false;
+  }
+}
+
+export async function refreshRevenueCatProStatus(): Promise<boolean> {
+  if (!isNativePurchasesPlatform() || revenueCatInitializedForUser === null) {
+    return resolveEntitlement('pro').granted;
+  }
+  try {
+    const { Purchases } = await import('@revenuecat/purchases-capacitor');
+    const { customerInfo } = await Purchases.getCustomerInfo();
+    return applyNativeCustomerInfo(customerInfo);
+  } catch {
+    return resolveEntitlement('pro').granted;
+  }
+}
+
+/**
+ * Loads live Monthly & Annual packages from RevenueCat on Android/iOS,
+ * or returns clean display defaults (`$59.99/yr`, `$7.99/mo`) on Web preview.
+ */
+export async function fetchRevenueCatOfferings(): Promise<SomatraOfferingPackage[]> {
+  if (!isNativePurchasesPlatform() || !readRevenueCatApiKey()) {
+    return DEFAULT_WEB_OFFERINGS;
+  }
+
+  try {
+    if (revenueCatInitializedForUser === null) {
+      await configureRevenueCat();
+    }
+    const { Purchases } = await import('@revenuecat/purchases-capacitor');
+    const offerings = await Purchases.getOfferings();
+    const current = offerings.current;
+    if (!current) return DEFAULT_WEB_OFFERINGS;
+
+    const mapped: SomatraOfferingPackage[] = [];
+    const nextCache = new Map<string, PurchasesPackage>();
+
+    const annualPkg =
+      current.annual ??
+      current.availablePackages.find(
+        (p) =>
+          String(p.packageType).toUpperCase() === 'ANNUAL' ||
+          p.identifier.toLowerCase().includes('annual') ||
+          p.identifier.toLowerCase().includes('year')
+      );
+
+    if (annualPkg) {
+      nextCache.set(annualPkg.identifier, annualPkg);
+      const priceNum = Number(annualPkg.product.price) || 59.99;
+      const monthlyEq = (priceNum / 12).toFixed(2);
+      const currencySymbol = annualPkg.product.priceString.replace(/[\d.,\s]+/g, '') || '$';
+      mapped.push({
+        identifier: annualPkg.identifier,
+        packageType: 'annual',
+        title: 'Annual Plan',
+        priceString: annualPkg.product.priceString,
+        periodLabel: '/yr',
+        monthlyEquivalentString: `${currencySymbol}${monthlyEq}/mo · billed annually`,
+        savingsBadge: 'SAVE 37% · BEST VALUE',
+        trialCopy: '7-day free trial, cancel anytime',
+        rawPackage: annualPkg,
+      });
+    }
+
+    const monthlyPkg =
+      current.monthly ??
+      current.availablePackages.find(
+        (p) =>
+          String(p.packageType).toUpperCase() === 'MONTHLY' ||
+          p.identifier.toLowerCase().includes('month')
+      );
+
+    if (monthlyPkg) {
+      nextCache.set(monthlyPkg.identifier, monthlyPkg);
+      mapped.push({
+        identifier: monthlyPkg.identifier,
+        packageType: 'monthly',
+        title: 'Monthly Plan',
+        priceString: monthlyPkg.product.priceString,
+        periodLabel: '/mo',
+        monthlyEquivalentString: 'Flexible monthly billing · cancel anytime',
+        rawPackage: monthlyPkg,
+      });
+    }
+
+    if (mapped.length > 0) {
+      cachedNativePackages = nextCache;
+      return mapped;
+    }
+
+    return DEFAULT_WEB_OFFERINGS;
+  } catch (err) {
+    console.warn('[RevenueCat] getOfferings failed, using display defaults:', err);
+    return DEFAULT_WEB_OFFERINGS;
+  }
+}
+
+/**
+ * Triggers the native Google Play / App Store billing sheet via RevenueCat.
+ * On Web preview, returns a clean message without crashing.
+ */
+export async function purchaseRevenueCatPackage(
+  packageIdentifier: string
+): Promise<PurchaseActionResult> {
+  if (!isNativePurchasesPlatform()) {
+    return {
+      success: false,
+      isPro: resolveEntitlement('pro').granted,
+      message:
+        'Native Google Play Billing runs inside the Android app. On Web, use Preview Pro in Settings to test Pro features.',
+    };
+  }
+
+  try {
+    if (revenueCatInitializedForUser === null) {
+      await configureRevenueCat();
+    }
+    if (!cachedNativePackages.has(packageIdentifier)) {
+      await fetchRevenueCatOfferings();
+    }
+    const targetPkg = cachedNativePackages.get(packageIdentifier);
+    if (!targetPkg) {
+      return {
+        success: false,
+        isPro: resolveEntitlement('pro').granted,
+        message: 'Selected subscription plan is not yet configured in Google Play.',
+      };
+    }
+
+    const { Purchases } = await import('@revenuecat/purchases-capacitor');
+    const result = await Purchases.purchasePackage({ aPackage: targetPkg });
+    const isPro = applyNativeCustomerInfo(result.customerInfo);
+    return {
+      success: isPro,
+      isPro,
+      message: isPro
+        ? 'Welcome to Somatra Pro! Full biometrics and live telemetry unlocked.'
+        : 'Purchase completed, awaiting entitlement activation.',
+    };
+  } catch (err) {
+    const code = (err as { code?: string | number; userCancelled?: boolean })?.userCancelled;
+    const msg = err instanceof Error ? err.message : 'Purchase could not be completed.';
+    const cancelled = Boolean(code) || /cancel/i.test(msg);
+    return {
+      success: false,
+      isPro: resolveEntitlement('pro').granted,
+      cancelled,
+      message: cancelled ? undefined : msg,
+    };
+  }
+}
+
+/**
+ * Restores previous purchases via RevenueCat (required by Google Play & Apple).
+ */
+export async function restoreRevenueCatPurchases(): Promise<PurchaseActionResult> {
+  if (!isNativePurchasesPlatform()) {
+    const currentPro = resolveEntitlement('pro').granted;
+    return {
+      success: currentPro,
+      isPro: currentPro,
+      message: currentPro
+        ? 'Somatra Pro is already active.'
+        : 'Restore Purchases is available inside the Android app via Google Play.',
+    };
+  }
+
+  try {
+    if (revenueCatInitializedForUser === null) {
+      await configureRevenueCat();
+    }
+    const { Purchases } = await import('@revenuecat/purchases-capacitor');
+    const { customerInfo } = await Purchases.restorePurchases();
+    const isPro = applyNativeCustomerInfo(customerInfo);
+    return {
+      success: isPro,
+      isPro,
+      message: isPro
+        ? 'Somatra Pro subscription restored!'
+        : 'No active Somatra Pro subscription found on this Google account.',
+    };
+  } catch (err) {
+    return {
+      success: false,
+      isPro: resolveEntitlement('pro').granted,
+      message: err instanceof Error ? err.message : 'Unable to restore purchases right now.',
+    };
   }
 }
 
@@ -62,7 +373,7 @@ export function resolveEntitlement(entitlement: SomatraEntitlementId): Entitleme
         revenueCatConfigured,
       };
     }
-    if (getLocalProSubscriptionFlag()) {
+    if (nativeProEntitlementActive || getLocalProSubscriptionFlag()) {
       return {
         granted: true,
         reason: 'pro_subscription',

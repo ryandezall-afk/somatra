@@ -124,6 +124,8 @@ export const Screen09ActivePlayer: React.FC = () => {
     bleHrState,
     connectBleHrSensor,
     disconnectBleHrSensor,
+    isPro,
+    openProPaywall,
     videos,
     startWorkout,
     advanceToNextInQueue,
@@ -649,6 +651,10 @@ export const Screen09ActivePlayer: React.FC = () => {
             <TactileButton
               type="button"
               onClick={() => {
+                if (!isPro) {
+                  openProPaywall('Live BLE Heart Rate & Zones');
+                  return;
+                }
                 if (bleHrState.status === 'connected') {
                   void disconnectBleHrSensor();
                 } else {
