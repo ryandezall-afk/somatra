@@ -16,6 +16,7 @@ import {
   Moon,
   Play,
   Plus,
+  RefreshCw,
   Scale,
   ShieldAlert,
   Sparkles,
@@ -2033,9 +2034,34 @@ const HealthTrainingSection: React.FC = () => {
  * MAIN UNIFIED HEALTH HUB SCREEN
  * ────────────────────────────────────────────────────────────────────────── */
 export const UnifiedHealthScreen: React.FC = () => {
-  const { healthSubTab, setHealthSubTab, isDemoMode, hasTelemetry, setQuickLogSheetOpen } =
-    useSomatra();
+  const {
+    healthSubTab,
+    setHealthSubTab,
+    isDemoMode,
+    hasTelemetry,
+    setQuickLogSheetOpen,
+    healthConnectAvailable,
+    healthConnectSyncing,
+    healthConnectLastSyncedAt,
+    healthConnectStatusMessage,
+    syncHealthConnect,
+  } = useSomatra();
   const [sleepLogSheetOpen, setSleepLogSheetOpen] = useState(false);
+
+  const lastSyncedLabel = useMemo(() => {
+    if (healthConnectSyncing) return 'Syncing Health Connect...';
+    if (!healthConnectLastSyncedAt) return null;
+    const diffMin = Math.max(
+      0,
+      Math.round((Date.now() - Date.parse(healthConnectLastSyncedAt)) / 60000)
+    );
+    if (Number.isNaN(diffMin)) return null;
+    if (diffMin < 1) return 'Synced just now';
+    if (diffMin < 60) return `Last synced ${diffMin}m ago`;
+    const diffHr = Math.round(diffMin / 60);
+    if (diffHr < 24) return `Last synced ${diffHr}h ago`;
+    return `Last synced ${Math.round(diffHr / 24)}d ago`;
+  }, [healthConnectSyncing, healthConnectLastSyncedAt]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -2065,18 +2091,50 @@ export const UnifiedHealthScreen: React.FC = () => {
           <p className="text-xs text-slate-400">
             Unified sleep, biometrics, and training load telemetry.
           </p>
+          {(healthConnectSyncing || lastSyncedLabel || healthConnectStatusMessage) && (
+            <p className="mt-1 flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
+              <span
+                className={`inline-block h-1.5 w-1.5 rounded-full ${
+                  healthConnectSyncing
+                    ? 'animate-pulse bg-[#00F5A0]'
+                    : healthConnectStatusMessage
+                      ? 'bg-amber-400'
+                      : 'bg-emerald-400'
+                }`}
+              />
+              <span>{healthConnectStatusMessage ?? lastSyncedLabel}</span>
+            </p>
+          )}
         </div>
 
-        {showHeaderLogButton && (
-          <TactileButton
-            type="button"
-            onClick={handleHeaderLogClick}
-            className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl bg-[#EF233C] px-3.5 py-2 text-xs font-extrabold text-white shadow-sm shadow-[#EF233C]/30"
-          >
-            <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
-            Log
-          </TactileButton>
-        )}
+        <div className="flex shrink-0 items-center gap-2">
+          {healthConnectAvailable && (
+            <TactileButton
+              type="button"
+              disabled={healthConnectSyncing}
+              onClick={() => {
+                void syncHealthConnect({ requestPermissionsIfNeeded: true });
+              }}
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border border-white/10 bg-[#11141B] px-3 py-2 text-xs font-bold text-slate-200 transition hover:border-white/20 hover:text-white disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${healthConnectSyncing ? 'animate-spin text-[#00F5A0]' : 'text-slate-300'}`}
+              />
+              {healthConnectSyncing ? 'Syncing…' : 'Sync Now'}
+            </TactileButton>
+          )}
+
+          {showHeaderLogButton && (
+            <TactileButton
+              type="button"
+              onClick={handleHeaderLogClick}
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl bg-[#EF233C] px-3.5 py-2 text-xs font-extrabold text-white shadow-sm shadow-[#EF233C]/30"
+            >
+              <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
+              Log
+            </TactileButton>
+          )}
+        </div>
       </div>
 
       {/* Pinned 3-Way Segmented Control */}

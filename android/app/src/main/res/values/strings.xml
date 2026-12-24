@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Somatra</string>
+    <string name="title_activity_main">Somatra</string>
+    <string name="package_name">com.powerofsimple.somatra</string>
+    <string name="custom_url_scheme">com.powerofsimple.somatra</string>
+</resources>

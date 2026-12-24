@@ -1,9 +1,13 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  Bluetooth,
   CheckCircle2,
   Flame,
+  Gauge,
   Heart,
+  MapPin,
+  Navigation,
   Pause,
   Play,
   Square,
@@ -11,6 +15,20 @@ import {
 import { useSomatra } from '../state/SomatraContext';
 import { createWearableProvider } from '../services/wearableAdapter';
 import { computeHrZoneDistribution } from '../services/workoutMetrics';
+import {
+  bleHrManager,
+  computeZonePercentagesFromSeconds,
+  createEmptyZoneSeconds,
+  createLiveGpsTracker,
+  estimateLiveCaloriesPerSecond,
+  formatDistanceKm,
+  formatPaceMinPerKm,
+  getHeartRateZone,
+  isOutdoorGpsActivity,
+  type LiveGpsSnapshot,
+  type LiveGpsTracker,
+  type ZoneSecondsMap,
+} from '../services/liveMetricsService';
 import {
   FREESTYLE_ACTIVITIES,
   type FreestyleActivityOption,
@@ -31,6 +49,17 @@ const HR_ZONES: Array<{
   { zone: 5, label: 'Zone 5 · Peak', short: 'Z5', color: '#EF233C' },
 ];
 
+const INITIAL_GPS_SNAPSHOT: LiveGpsSnapshot = {
+  distanceMeters: 0,
+  distanceKm: 0,
+  distanceMi: 0,
+  currentPaceSecPerKm: null,
+  avgPaceSecPerKm: null,
+  route: [],
+  accuracyMeters: null,
+  signalStatus: 'idle',
+};
+
 function formatTabularTimer(totalSec: number): string {
   const hrs = Math.floor(totalSec / 3600);
   const mins = Math.floor((totalSec % 3600) / 60);
@@ -42,6 +71,10 @@ export const TrackScreen: React.FC = () => {
   const {
     activeWearableId,
     hasTelemetry,
+    isDemoMode,
+    bleHrState,
+    connectBleHrSensor,
+    disconnectBleHrSensor,
     logFreestyleWorkout,
     pendingTrackLaunch,
     clearPendingTrackLaunch,
@@ -62,12 +95,31 @@ export const TrackScreen: React.FC = () => {
   const [liveZone, setLiveZone] = useState<1 | 2 | 3 | 4 | 5>(2);
   const [calories, setCalories] = useState<number>(0);
   const [hrHistory, setHrHistory] = useState<number[]>([]);
+  const [zoneSeconds, setZoneSeconds] = useState<ZoneSecondsMap>(() => createEmptyZoneSeconds());
+  const [gpsSnapshot, setGpsSnapshot] = useState<LiveGpsSnapshot>(INITIAL_GPS_SNAPSHOT);
+  const [completedDistanceKm, setCompletedDistanceKm] = useState<number | null>(null);
+  const [completedAvgPace, setCompletedAvgPace] = useState<string | null>(null);
   const [completedEntry, setCompletedEntry] = useState<WorkoutLogEntry | null>(null);
+
+  const gpsTrackerRef = useRef<LiveGpsTracker | null>(null);
 
   const selectedActivity =
     FREESTYLE_ACTIVITIES.find((a) => a.id === selectedActivityId) ?? FREESTYLE_ACTIVITIES[0];
+  const isOutdoorSession = isOutdoorGpsActivity(selectedActivity.id);
 
-  // Live 1-second timer & wearable BPM tick
+  // Stop GPS tracker cleanly on unmount
+  useEffect(() => {
+    return () => {
+      void gpsTrackerRef.current?.stop();
+    };
+  }, []);
+
+  // Sync GPS pause/resume state
+  useEffect(() => {
+    gpsTrackerRef.current?.setPaused(isPaused);
+  }, [isPaused]);
+
+  // Live 1-second timer, BLE HR priority + wearable fallback, zone accumulator, & live calories
   useEffect(() => {
     if (sessionState !== 'live' || isPaused) return;
 
@@ -75,49 +127,89 @@ export const TrackScreen: React.FC = () => {
     const interval = globalThis.setInterval(() => {
       setElapsedSec((prev) => {
         const next = prev + 1;
-        if (hasTelemetry) {
+        const bleSnap = bleHrManager.getState();
+
+        let currentBpm: number | null = null;
+        let currentZone: 1 | 2 | 3 | 4 | 5 =
+          selectedActivity.category === 'Meditation'
+            ? 1
+            : selectedActivity.category === 'HIIT'
+              ? 4
+              : 3;
+
+        if (bleSnap.status === 'connected' && bleSnap.liveBpm !== null) {
+          currentBpm = bleSnap.liveBpm;
+          currentZone = bleSnap.liveZone ?? getHeartRateZone(currentBpm);
+        } else if (isDemoMode && hasTelemetry) {
           const sim = provider.simulateLiveWorkoutBpm(next, selectedActivity.intensity);
-          const bpm = sim.bpm ?? 128;
-          setLiveBpm(bpm);
-          setLiveZone(sim.zone);
-          setHrHistory((h) => [...h.slice(-299), bpm]);
-        } else {
-          setLiveBpm(null);
-          setLiveZone(
-            selectedActivity.category === 'Meditation'
-              ? 1
-              : selectedActivity.category === 'HIIT'
-                ? 4
-                : 3
-          );
+          currentBpm = sim.bpm ?? 128;
+          currentZone = sim.zone;
         }
-        setCalories((c) => c + selectedActivity.kcalPerMin / 60);
+
+        setLiveBpm(currentBpm);
+        setLiveZone(currentZone);
+
+        if (currentBpm !== null) {
+          setHrHistory((h) => [...h.slice(-599), currentBpm as number]);
+          setZoneSeconds((zs) => ({
+            ...zs,
+            [currentZone]: zs[currentZone] + 1,
+          }));
+        }
+
+        const kcalPerSec = estimateLiveCaloriesPerSecond({
+          bpm: currentBpm,
+          kcalPerMinFallback: selectedActivity.kcalPerMin,
+        });
+        setCalories((c) => c + kcalPerSec);
         return next;
       });
     }, 1000);
 
     return () => globalThis.clearInterval(interval);
-  }, [sessionState, isPaused, activeWearableId, hasTelemetry, selectedActivity]);
+  }, [sessionState, isPaused, activeWearableId, hasTelemetry, isDemoMode, selectedActivity]);
 
   const startSessionForActivity = useCallback(
     (activity: FreestyleActivityOption) => {
+      const bleSnap = bleHrManager.getState();
       const provider = createWearableProvider(activeWearableId);
-      const initialSim = hasTelemetry
-        ? provider.simulateLiveWorkoutBpm(1, activity.intensity)
-        : null;
+      const initialSim =
+        bleSnap.status === 'connected' && bleSnap.liveBpm !== null
+          ? { bpm: bleSnap.liveBpm, zone: bleSnap.liveZone ?? getHeartRateZone(bleSnap.liveBpm) }
+          : isDemoMode && hasTelemetry
+            ? provider.simulateLiveWorkoutBpm(1, activity.intensity)
+            : null;
 
       setElapsedSec(0);
       setCalories(0);
       setIsPaused(false);
       setConfirmEndOpen(false);
       setCompletedEntry(null);
+      setCompletedDistanceKm(null);
+      setCompletedAvgPace(null);
       setStartedAtIso(new Date().toISOString());
       setLiveBpm(initialSim?.bpm ?? null);
       setLiveZone(initialSim?.zone ?? (activity.category === 'Meditation' ? 1 : 2));
       setHrHistory(initialSim?.bpm ? [initialSim.bpm] : []);
+      setZoneSeconds(createEmptyZoneSeconds());
+      setGpsSnapshot(INITIAL_GPS_SNAPSHOT);
       setSessionState('live');
+
+      void gpsTrackerRef.current?.stop();
+      if (isOutdoorGpsActivity(activity.id)) {
+        const tracker = createLiveGpsTracker({
+          maxAccuracyMeters: 35,
+          maxSpeedMps: activity.id === 'cycling' ? 22 : 12,
+        });
+        gpsTrackerRef.current = tracker;
+        void tracker.start((snap) => {
+          setGpsSnapshot(snap);
+        });
+      } else {
+        gpsTrackerRef.current = null;
+      }
     },
-    [activeWearableId, hasTelemetry]
+    [activeWearableId, hasTelemetry, isDemoMode]
   );
 
   // Consume deep-link launch requests (e.g., "Start Again" from Workout Breakdown)
@@ -137,7 +229,18 @@ export const TrackScreen: React.FC = () => {
     startSessionForActivity(selectedActivity);
   };
 
+  const handleToggleBleHr = () => {
+    if (bleHrState.status === 'connected') {
+      void disconnectBleHrSensor();
+    } else {
+      void connectBleHrSensor();
+    }
+  };
+
   const handleConfirmFinish = () => {
+    void gpsTrackerRef.current?.stop();
+    const finalGps = gpsTrackerRef.current?.getSnapshot() ?? gpsSnapshot;
+
     const finalDurationSec = Math.max(10, elapsedSec);
     const finalCalories = Math.max(
       1,
@@ -148,7 +251,19 @@ export const TrackScreen: React.FC = () => {
         ? Math.round(hrHistory.reduce((acc, v) => acc + v, 0) / hrHistory.length)
         : null;
     const maxHr = hrHistory.length > 0 ? Math.max(...hrHistory) : null;
-    const hrZones = hrHistory.length > 0 ? computeHrZoneDistribution(hrHistory) : null;
+    const hrZones =
+      computeZonePercentagesFromSeconds(zoneSeconds) ??
+      (hrHistory.length > 0 ? computeHrZoneDistribution(hrHistory) : null);
+
+    const hasDistance = isOutdoorSession && finalGps.distanceMeters >= 10;
+    const paceLabel = formatPaceMinPerKm(finalGps.avgPaceSecPerKm);
+    const distanceNotes = hasDistance
+      ? ` · GPS Distance: ${formatDistanceKm(finalGps.distanceMeters)} km (${paceLabel}, ${finalGps.route.length} pts)`
+      : '';
+    const sensorNotes =
+      bleHrState.status === 'connected' && bleHrState.deviceName
+        ? ` · BLE HR: ${bleHrState.deviceName}`
+        : '';
 
     const logged = logFreestyleWorkout({
       workoutTitle: `${selectedActivity.label} (Freestyle)`,
@@ -161,13 +276,46 @@ export const TrackScreen: React.FC = () => {
       maxHr,
       hrZones,
       rpe: selectedActivity.category === 'HIIT' ? 8 : selectedActivity.category === 'Meditation' ? 2 : 7,
-      notes: 'Self-guided freestyle session logged in Somatra Track.',
+      notes: `Self-guided freestyle session logged in Somatra Track.${distanceNotes}${sensorNotes}`,
     });
 
+    setCompletedDistanceKm(hasDistance ? finalGps.distanceKm : null);
+    setCompletedAvgPace(hasDistance ? paceLabel : null);
     setCompletedEntry(logged);
     setConfirmEndOpen(false);
     setIsPaused(false);
     setSessionState('completed');
+  };
+
+  const renderBleHrPill = () => {
+    const isConnected = bleHrState.status === 'connected';
+    const isBusy = bleHrState.status === 'scanning' || bleHrState.status === 'connecting';
+
+    return (
+      <TactileButton
+        type="button"
+        onClick={handleToggleBleHr}
+        className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition ${
+          isConnected
+            ? 'border-[#EF233C]/50 bg-[#EF233C]/15 text-white shadow-[0_0_16px_rgba(239,35,60,0.2)]'
+            : 'border-white/10 bg-[#11141B] text-slate-200 hover:border-white/25 hover:text-white'
+        }`}
+      >
+        {isConnected ? (
+          <>
+            <Heart className="h-3.5 w-3.5 animate-pulse text-[#EF233C]" fill="#EF233C" />
+            <span className="font-mono-telemetry tabular-nums">
+              {bleHrState.liveBpm !== null ? `${bleHrState.liveBpm} BPM` : 'HR Live'}
+            </span>
+          </>
+        ) : (
+          <>
+            <Bluetooth className="h-3.5 w-3.5 text-[#EF233C]" />
+            <span>{isBusy ? 'Pairing HR…' : 'Connect HR Sensor'}</span>
+          </>
+        )}
+      </TactileButton>
+    );
   };
 
   /* ── LIVE FREESTYLE SESSION VIEW ───────────────────────────────────────── */
@@ -180,40 +328,114 @@ export const TrackScreen: React.FC = () => {
     );
 
     return (
-      <div className="mx-auto flex min-h-[calc(100dvh-180px)] max-w-xl flex-col justify-between space-y-6 py-2">
-        {/* Top Activity Badge & Live Status */}
-        <div className="flex items-center justify-between gap-3">
+      <div className="mx-auto flex min-h-[calc(100dvh-180px)] max-w-xl flex-col justify-between space-y-5 py-2">
+        {/* Top Activity Badge, BLE HR Pill & Live Status */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#11141B] px-3.5 py-2">
             <ActiveIcon className="h-4 w-4 text-[#EF233C]" />
             <span className="text-xs font-extrabold text-white">{selectedActivity.label}</span>
           </div>
 
-          <div
-            className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[11px] font-extrabold uppercase tracking-wider ${
-              isPaused
-                ? 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-400/30'
-                : 'bg-[#EF233C]/15 text-[#EF233C] ring-1 ring-[#EF233C]/35'
-            }`}
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                isPaused ? 'bg-amber-400' : 'animate-pulse bg-[#EF233C]'
+          <div className="flex items-center gap-2">
+            {renderBleHrPill()}
+            <div
+              className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[11px] font-extrabold uppercase tracking-wider ${
+                isPaused
+                  ? 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-400/30'
+                  : 'bg-[#EF233C]/15 text-[#EF233C] ring-1 ring-[#EF233C]/35'
               }`}
-            />
-            {isPaused ? 'Paused' : 'Live'}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  isPaused ? 'bg-amber-400' : 'animate-pulse bg-[#EF233C]'
+                }`}
+              />
+              {isPaused ? 'Paused' : 'Live'}
+            </div>
           </div>
         </div>
 
         {/* Center Elapsed Timer & Biometrics */}
-        <div className="space-y-6 text-center">
+        <div className="space-y-4 text-center">
           <div>
             <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-slate-400">
               Elapsed Time
             </p>
-            <p className="mt-2 font-mono-telemetry text-5xl font-extrabold tracking-tight text-white sm:text-6xl">
+            <p className="mt-1.5 font-mono-telemetry text-5xl font-extrabold tracking-tight text-white tabular-nums sm:text-6xl">
               {formatTabularTimer(elapsedSec)}
             </p>
           </div>
+
+          {/* Outdoor Live GPS Metrics (Distance, Current Pace, Avg Pace) */}
+          {isOutdoorSession && (
+            <div className="space-y-2.5 text-left">
+              <div className="flex items-center justify-between px-1 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-300">
+                  <MapPin className="h-3.5 w-3.5 text-[#00F5A0]" />
+                  Live GPS Telemetry
+                </span>
+                <span className="inline-flex items-center gap-1.5 font-mono-telemetry text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      gpsSnapshot.signalStatus === 'locked'
+                        ? 'bg-[#00F5A0]'
+                        : gpsSnapshot.signalStatus === 'searching'
+                          ? 'animate-pulse bg-amber-400'
+                          : 'bg-slate-500'
+                    }`}
+                  />
+                  {gpsSnapshot.signalStatus === 'locked'
+                    ? `GPS Locked (±${gpsSnapshot.accuracyMeters ?? 0}m)`
+                    : gpsSnapshot.signalStatus === 'searching'
+                      ? 'Acquiring GPS…'
+                      : gpsSnapshot.signalStatus === 'denied'
+                        ? 'Location Denied'
+                        : 'GPS Unavailable'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="rounded-2xl border border-white/10 bg-[#11141B] p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Distance
+                    </span>
+                    <Navigation className="h-3.5 w-3.5 text-[#00F5A0]" />
+                  </div>
+                  <p className="mt-1.5 font-mono-telemetry text-2xl font-extrabold text-white tabular-nums">
+                    {formatDistanceKm(gpsSnapshot.distanceMeters)}
+                  </p>
+                  <p className="text-[10px] text-slate-400">km</p>
+                </div>
+
+                <div className="rounded-2xl border border-white/10 bg-[#11141B] p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Curr Pace
+                    </span>
+                    <Gauge className="h-3.5 w-3.5 text-[#38BDF8]" />
+                  </div>
+                  <p className="mt-1.5 font-mono-telemetry text-xl font-extrabold text-white tabular-nums">
+                    {formatPaceMinPerKm(gpsSnapshot.currentPaceSecPerKm).replace(' /km', '')}
+                  </p>
+                  <p className="text-[10px] text-slate-400">min /km</p>
+                </div>
+
+                <div className="rounded-2xl border border-white/10 bg-[#11141B] p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Avg Pace
+                    </span>
+                    <Gauge className="h-3.5 w-3.5 text-slate-400" />
+                  </div>
+                  <p className="mt-1.5 font-mono-telemetry text-xl font-extrabold text-white tabular-nums">
+                    {formatPaceMinPerKm(gpsSnapshot.avgPaceSecPerKm).replace(' /km', '')}
+                  </p>
+                  <p className="text-[10px] text-slate-400">min /km</p>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Live BPM & Active Calories Cards */}
           <div className="grid grid-cols-2 gap-3 text-left">
@@ -223,16 +445,16 @@ export const TrackScreen: React.FC = () => {
                   Heart Rate
                 </span>
                 <Heart
-                  className={`h-4 w-4 text-[#EF233C] ${!isPaused ? 'animate-pulse' : ''}`}
+                  className={`h-4 w-4 text-[#EF233C] ${!isPaused && liveBpm !== null ? 'animate-pulse' : ''}`}
                   fill="#EF233C"
                 />
               </div>
-              <p className="mt-2 font-mono-telemetry text-3xl font-extrabold text-white">
+              <p className="mt-2 font-mono-telemetry text-3xl font-extrabold text-white tabular-nums">
                 {liveBpm !== null ? liveBpm : '—'}
                 <span className="ml-1 text-xs font-semibold text-slate-400">BPM</span>
               </p>
               <p className="mt-0.5 text-[11px] text-slate-400">
-                {liveBpm !== null ? currentZoneMeta.label : 'Connect watch for live HR'}
+                {liveBpm !== null ? currentZoneMeta.label : 'Pair BLE HR sensor above'}
               </p>
             </div>
 
@@ -243,7 +465,7 @@ export const TrackScreen: React.FC = () => {
                 </span>
                 <Flame className="h-4 w-4 text-amber-400" />
               </div>
-              <p className="mt-2 font-mono-telemetry text-3xl font-extrabold text-white">
+              <p className="mt-2 font-mono-telemetry text-3xl font-extrabold text-white tabular-nums">
                 {Math.round(calories)}
                 <span className="ml-1 text-xs font-semibold text-slate-400">kcal</span>
               </p>
@@ -288,6 +510,10 @@ export const TrackScreen: React.FC = () => {
               })}
             </div>
           </div>
+
+          {bleHrState.error && (
+            <p className="text-center text-[11px] text-amber-300">{bleHrState.error}</p>
+          )}
         </div>
 
         {/* Bottom Transport Controls */}
@@ -375,21 +601,33 @@ export const TrackScreen: React.FC = () => {
             active
           </p>
 
-          <div className="mt-5 grid grid-cols-3 gap-2.5 text-center">
+          <div
+            className={`mt-5 grid gap-2.5 text-center ${
+              completedDistanceKm !== null ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
+            }`}
+          >
             <div className="rounded-2xl bg-[#0A0C10] p-3">
-              <p className="font-mono-telemetry text-base font-extrabold text-white">
+              <p className="font-mono-telemetry text-base font-extrabold text-white tabular-nums">
                 {formatTabularTimer(completedEntry.durationSec)}
               </p>
               <p className="text-[10px] text-slate-400">Duration</p>
             </div>
+            {completedDistanceKm !== null && (
+              <div className="rounded-2xl bg-[#0A0C10] p-3">
+                <p className="font-mono-telemetry text-base font-extrabold text-[#00F5A0] tabular-nums">
+                  {completedDistanceKm.toFixed(2)} km
+                </p>
+                <p className="text-[10px] text-slate-400">{completedAvgPace ?? 'Distance'}</p>
+              </div>
+            )}
             <div className="rounded-2xl bg-[#0A0C10] p-3">
-              <p className="font-mono-telemetry text-base font-extrabold text-[#EF233C]">
+              <p className="font-mono-telemetry text-base font-extrabold text-[#EF233C] tabular-nums">
                 {completedEntry.caloriesBurned}
               </p>
               <p className="text-[10px] text-slate-400">Est. kcal</p>
             </div>
             <div className="rounded-2xl bg-[#0A0C10] p-3">
-              <p className="font-mono-telemetry text-base font-extrabold text-white">
+              <p className="font-mono-telemetry text-base font-extrabold text-white tabular-nums">
                 {completedEntry.avgHr !== null ? `${completedEntry.avgHr}` : '—'}
               </p>
               <p className="text-[10px] text-slate-400">Avg BPM</p>
@@ -423,13 +661,23 @@ export const TrackScreen: React.FC = () => {
   /* ── ACTIVITY PICKER VIEW ──────────────────────────────────────────────── */
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
-          Track Activity
-        </h1>
-        <p className="mt-1 text-xs text-slate-400 sm:text-sm">
-          Log a freestyle session with live heart rate and strain tracking.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+            Track Activity
+          </h1>
+          <p className="mt-1 text-xs text-slate-400 sm:text-sm">
+            Log a freestyle session with live GPS pace, BLE heart rate, and strain tracking.
+          </p>
+        </div>
+        <div className="flex flex-col items-end gap-1">
+          {renderBleHrPill()}
+          {bleHrState.error && (
+            <span className="max-w-[240px] text-right text-[11px] text-amber-300">
+              {bleHrState.error}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* 2-Column Activity Picker Grid */}
@@ -437,6 +685,7 @@ export const TrackScreen: React.FC = () => {
         {FREESTYLE_ACTIVITIES.map((act) => {
           const Icon = act.icon;
           const isSelected = act.id === selectedActivityId;
+          const usesGps = isOutdoorGpsActivity(act.id);
           return (
             <TactileButton
               key={act.id}
@@ -458,9 +707,16 @@ export const TrackScreen: React.FC = () => {
                 >
                   <Icon className="h-5 w-5" />
                 </div>
-                {isSelected && (
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#EF233C] shadow-[0_0_10px_#EF233C]" />
-                )}
+                <div className="flex items-center gap-1.5">
+                  {usesGps && (
+                    <span className="rounded-full border border-[#00F5A0]/30 bg-[#00F5A0]/10 px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-[#00F5A0]">
+                      GPS
+                    </span>
+                  )}
+                  {isSelected && (
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#EF233C] shadow-[0_0_10px_#EF233C]" />
+                  )}
+                </div>
               </div>
 
               <div className="mt-3.5">

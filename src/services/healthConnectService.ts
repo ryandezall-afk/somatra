@@ -1,0 +1,886 @@
+import { Capacitor } from '@capacitor/core';
+import type {
+  HealthDataType,
+  HealthPlugin,
+  HealthSample,
+  SleepState,
+  Workout,
+  WorkoutType,
+} from '@capgo/capacitor-health';
+import { getEcosystemClient, getSession } from '../lib/ecosystem';
+import type {
+  DailyWellnessSnapshot,
+  HealthVitalsSnapshot,
+  SleepSessionTelemetry,
+  SleepStageSegment,
+  SleepStageType,
+  WearableProviderId,
+  WorkoutCategory,
+  WorkoutLogEntry,
+} from '../types/somatra';
+import {
+  fetchDailyWellnessFromSupabase,
+  getLocalDailyWellness,
+  saveLocalDailyWellness,
+  syncDailyWellnessToSupabase,
+  syncHealthVitalsToSupabase,
+  syncWearableSleepToSupabase,
+  syncWorkoutLogToSupabase,
+} from './fitnessSync';
+import { getLocalDateKey } from './youtubeCatalog';
+
+export const HEALTH_CONNECT_READ_TYPES: HealthDataType[] = [
+  'sleep',
+  'heartRate',
+  'heartRateVariability',
+  'oxygenSaturation',
+  'respiratoryRate',
+  'steps',
+  'workouts',
+  'totalCalories',
+];
+
+const LAST_SYNC_STORAGE_KEY = 'somatra_health_connect_last_sync_v1';
+const SYNCED_WORKOUT_IDS_STORAGE_KEY = 'somatra_health_connect_workout_ids_v1';
+
+export interface HealthConnectAvailability {
+  available: boolean;
+  platform: 'android' | 'ios' | 'web';
+  reason?: string;
+}
+
+export interface HealthConnectPermissionResult {
+  available: boolean;
+  granted: boolean;
+  readAuthorized: HealthDataType[];
+  readDenied: HealthDataType[];
+  reason?: string;
+}
+
+export interface HealthConnectSyncResult {
+  available: boolean;
+  synced: boolean;
+  syncedAt: string | null;
+  sleepSessions: Record<string, SleepSessionTelemetry>;
+  latestSleep: SleepSessionTelemetry | null;
+  latestVitals: HealthVitalsSnapshot | null;
+  todayWellness: DailyWellnessSnapshot | null;
+  newWorkouts: WorkoutLogEntry[];
+  counts: {
+    sleepNights: number;
+    wellnessDays: number;
+    newWorkouts: number;
+    skippedWorkouts: number;
+  };
+  error?: string;
+}
+
+export function isNativeHealthPlatform(): boolean {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
+}
+
+let cachedHealthPlugin: HealthPlugin | null = null;
+
+async function getHealthPlugin(): Promise<HealthPlugin> {
+  if (cachedHealthPlugin) return cachedHealthPlugin;
+  const mod = await import('@capgo/capacitor-health');
+  cachedHealthPlugin = mod.Health;
+  return cachedHealthPlugin;
+}
+
+export function getLastHealthConnectSyncIso(): string | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    return localStorage.getItem(LAST_SYNC_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveLastHealthConnectSyncIso(iso: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(LAST_SYNC_STORAGE_KEY, iso);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readSyncedWorkoutKeys(): Set<string> {
+  try {
+    if (typeof localStorage === 'undefined') return new Set();
+    const raw = localStorage.getItem(SYNCED_WORKOUT_IDS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSyncedWorkoutKeys(keys: Set<string>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const trimmed = Array.from(keys).slice(-500);
+    localStorage.setItem(SYNCED_WORKOUT_IDS_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Checks whether native Health Connect (Android) / HealthKit (iOS) is available.
+ * On Web, safely returns `{ available: false, platform: 'web' }` without throwing.
+ */
+export async function checkHealthConnectAvailability(): Promise<HealthConnectAvailability> {
+  if (!isNativeHealthPlatform()) {
+    return {
+      available: false,
+      platform: 'web',
+      reason: 'Native Health Connect is only available in the Android app.',
+    };
+  }
+
+  try {
+    const Health = await getHealthPlugin();
+    const res = await Health.isAvailable();
+    const platform =
+      res.platform ?? (Capacitor.getPlatform() === 'ios' ? 'ios' : 'android');
+    return {
+      available: Boolean(res.available),
+      platform,
+      reason: res.reason,
+    };
+  } catch (err) {
+    return {
+      available: false,
+      platform: Capacitor.getPlatform() === 'ios' ? 'ios' : 'android',
+      reason: err instanceof Error ? err.message : 'Unable to check Health Connect availability.',
+    };
+  }
+}
+
+/**
+ * Requests read permissions for Sleep, HR, HRV, SpO2, Respiratory Rate, Steps,
+ * Exercise/Workouts, and Total Calories from Android Health Connect.
+ */
+export async function requestHealthConnectPermissions(): Promise<HealthConnectPermissionResult> {
+  const availability = await checkHealthConnectAvailability();
+  if (!availability.available) {
+    return {
+      available: false,
+      granted: false,
+      readAuthorized: [],
+      readDenied: [...HEALTH_CONNECT_READ_TYPES],
+      reason: availability.reason,
+    };
+  }
+
+  try {
+    const Health = await getHealthPlugin();
+    const status = await Health.requestAuthorization({
+      read: HEALTH_CONNECT_READ_TYPES,
+    });
+    const readAuthorized = status.readAuthorized ?? [];
+    const readDenied = status.readDenied ?? [];
+    return {
+      available: true,
+      granted: readAuthorized.length > 0,
+      readAuthorized,
+      readDenied,
+      reason:
+        readAuthorized.length === 0
+          ? 'No Health Connect permissions were granted.'
+          : undefined,
+    };
+  } catch (err) {
+    return {
+      available: true,
+      granted: false,
+      readAuthorized: [],
+      readDenied: [...HEALTH_CONNECT_READ_TYPES],
+      reason: err instanceof Error ? err.message : 'Health Connect permission request failed.',
+    };
+  }
+}
+
+export async function openNativeHealthConnectSettings(): Promise<boolean> {
+  if (!isNativeHealthPlatform()) return false;
+  try {
+    const Health = await getHealthPlugin();
+    await Health.openHealthConnectSettings();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Data mapping & aggregation helpers
+// ---------------------------------------------------------------------------
+
+function mapSleepStateToSomatra(state?: SleepState): SleepStageType {
+  switch (state) {
+    case 'awake':
+      return 'Awake';
+    case 'rem':
+      return 'REM';
+    case 'deep':
+      return 'Deep';
+    case 'light':
+    case 'asleep':
+    case 'inBed':
+    default:
+      return 'Core';
+  }
+}
+
+function formatClockTimeLabel(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+function mapWorkoutTypeToCategory(type: WorkoutType): WorkoutCategory {
+  switch (type) {
+    case 'highIntensityIntervalTraining':
+    case 'bootCamp':
+    case 'crossTraining':
+    case 'jumpRope':
+    case 'burpee':
+    case 'jumpingJack':
+    case 'kickboxing':
+    case 'boxing':
+      return 'HIIT';
+    case 'yoga':
+    case 'pilates':
+    case 'taiChi':
+    case 'barre':
+      return 'Yoga';
+    case 'stretching':
+    case 'flexibility':
+    case 'cooldown':
+    case 'preparationAndRecovery':
+      return 'Mobility';
+    case 'meditation':
+    case 'guidedBreathing':
+    case 'mindAndBody':
+      return 'Meditation';
+    case 'strengthTraining':
+    case 'functionalStrengthTraining':
+    case 'traditionalStrengthTraining':
+    case 'weightlifting':
+    case 'calisthenics':
+    case 'coreTraining':
+    case 'deadlift':
+    case 'benchPress':
+    case 'plank':
+    case 'lunge':
+    case 'crunch':
+      return 'Strength';
+    default:
+      return 'Cardio';
+  }
+}
+
+function formatWorkoutTitle(type: WorkoutType, sourceName?: string): string {
+  const spaced = type
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+  const cleanTitle = spaced === 'Other' ? 'Wearable Workout' : spaced;
+  return sourceName ? `${cleanTitle}` : cleanTitle;
+}
+
+function buildWorkoutDedupKey(workout: Workout): string {
+  if (workout.platformId && workout.platformId.trim()) {
+    return `hc:${workout.platformId.trim()}`;
+  }
+  const startBucket = Math.round(Date.parse(workout.startDate) / 60000);
+  const durBucket = Math.round((workout.duration || 0) / 30);
+  return `hc:${workout.workoutType}:${startBucket}:${durBucket}`;
+}
+
+function averageOf(values: number[]): number {
+  if (values.length === 0) return 0;
+  return values.reduce((sum, v) => sum + v, 0) / values.length;
+}
+
+function computeSleepScore(totalDurationMin: number, efficiencyPct: number, deepMin: number, remMin: number): number {
+  const durationScore = Math.min(45, (totalDurationMin / 480) * 45);
+  const efficiencyScore = Math.min(30, (efficiencyPct / 100) * 30);
+  const restorativeRatio = totalDurationMin > 0 ? (deepMin + remMin) / totalDurationMin : 0;
+  const restorativeScore = Math.min(25, (restorativeRatio / 0.42) * 25);
+  return Math.max(30, Math.min(100, Math.round(durationScore + efficiencyScore + restorativeScore)));
+}
+
+function buildSleepSessionsFromSamples(
+  sleepSamples: HealthSample[],
+  hrSamples: HealthSample[],
+  spo2Samples: HealthSample[],
+  hrvSamples: HealthSample[],
+  respSamples: HealthSample[]
+): Record<string, SleepSessionTelemetry> {
+  // Group sleep samples by wake date (local date of endDate)
+  const grouped = new Map<string, HealthSample[]>();
+  for (const sample of sleepSamples) {
+    const endMs = Date.parse(sample.endDate || sample.startDate);
+    if (Number.isNaN(endMs)) continue;
+    const wakeDateKey = getLocalDateKey(new Date(endMs));
+    const list = grouped.get(wakeDateKey) ?? [];
+    list.push(sample);
+    grouped.set(wakeDateKey, list);
+  }
+
+  const sessions: Record<string, SleepSessionTelemetry> = {};
+
+  for (const [dateKey, nightSamples] of grouped.entries()) {
+    const sorted = [...nightSamples].sort(
+      (a, b) => Date.parse(a.startDate) - Date.parse(b.startDate)
+    );
+    const earliestStartMs = Math.min(...sorted.map((s) => Date.parse(s.startDate)));
+    const latestEndMs = Math.max(...sorted.map((s) => Date.parse(s.endDate)));
+    if (Number.isNaN(earliestStartMs) || Number.isNaN(latestEndMs) || latestEndMs <= earliestStartMs) {
+      continue;
+    }
+
+    const hypnogram: SleepStageSegment[] = [];
+    const stageTotalsMin: Record<SleepStageType, number> = {
+      Awake: 0,
+      REM: 0,
+      Core: 0,
+      Deep: 0,
+    };
+
+    for (const s of sorted) {
+      if (Array.isArray(s.stages) && s.stages.length > 0) {
+        for (const st of s.stages) {
+          const stStartMs = Date.parse(st.startDate);
+          const durationMin = Math.max(
+            1,
+            Math.round(
+              st.durationMinutes ||
+                (Date.parse(st.endDate) - stStartMs) / 60000
+            )
+          );
+          const stage = mapSleepStateToSomatra(st.stage);
+          const startHourOffset = Math.max(0, (stStartMs - earliestStartMs) / 3600000);
+          hypnogram.push({ startHourOffset, durationMin, stage });
+          stageTotalsMin[stage] += durationMin;
+        }
+      } else {
+        const sStartMs = Date.parse(s.startDate);
+        const sEndMs = Date.parse(s.endDate);
+        const durationMin = Math.max(
+          1,
+          Math.round(s.value > 0 ? s.value : (sEndMs - sStartMs) / 60000)
+        );
+        const stage = mapSleepStateToSomatra(s.sleepState);
+        const startHourOffset = Math.max(0, (sStartMs - earliestStartMs) / 3600000);
+        hypnogram.push({ startHourOffset, durationMin, stage });
+        stageTotalsMin[stage] += durationMin;
+      }
+    }
+
+    hypnogram.sort((a, b) => a.startHourOffset - b.startHourOffset);
+
+    const asleepMin = stageTotalsMin.Core + stageTotalsMin.Deep + stageTotalsMin.REM;
+    const totalWindowMin = Math.max(
+      1,
+      Math.round((latestEndMs - earliestStartMs) / 60000)
+    );
+    const totalDurationMin = asleepMin > 0 ? asleepMin : totalWindowMin;
+    const efficiencyPct = Math.max(
+      50,
+      Math.min(100, Math.round((totalDurationMin / Math.max(totalDurationMin, totalWindowMin)) * 100))
+    );
+
+    // Filter overnight vitals within [earliestStartMs, latestEndMs]
+    const nightHr = hrSamples
+      .filter((h) => {
+        const t = Date.parse(h.startDate);
+        return t >= earliestStartMs && t <= latestEndMs && h.value > 25 && h.value < 220;
+      })
+      .map((h) => h.value);
+
+    const nightSpo2 = spo2Samples
+      .filter((o) => {
+        const t = Date.parse(o.startDate);
+        return t >= earliestStartMs && t <= latestEndMs && o.value >= 70 && o.value <= 100;
+      })
+      .map((o) => o.value);
+
+    const nightHrv = hrvSamples
+      .filter((v) => {
+        const t = Date.parse(v.startDate);
+        return t >= earliestStartMs && t <= latestEndMs && v.value > 0;
+      })
+      .map((v) => v.value);
+
+    const nightResp = respSamples
+      .filter((r) => {
+        const t = Date.parse(r.startDate);
+        return t >= earliestStartMs && t <= latestEndMs && r.value > 0;
+      })
+      .map((r) => r.value);
+
+    const avgHr = nightHr.length > 0 ? Math.round(averageOf(nightHr)) : 0;
+    const lowestHr = nightHr.length > 0 ? Math.round(Math.min(...nightHr)) : avgHr;
+    const avgSpo2 = nightSpo2.length > 0 ? Number(averageOf(nightSpo2).toFixed(1)) : 0;
+    const avgHrvMs = nightHrv.length > 0 ? Math.round(averageOf(nightHrv)) : undefined;
+    const respiratoryRate = nightResp.length > 0 ? Number(averageOf(nightResp).toFixed(1)) : undefined;
+
+    const sleepScore = computeSleepScore(
+      totalDurationMin,
+      efficiencyPct,
+      stageTotalsMin.Deep,
+      stageTotalsMin.REM
+    );
+
+    sessions[dateKey] = {
+      sessionDate: dateKey,
+      bedtimeLabel: formatClockTimeLabel(new Date(earliestStartMs).toISOString()),
+      wakeTimeLabel: formatClockTimeLabel(new Date(latestEndMs).toISOString()),
+      sleepScore,
+      totalDurationMin,
+      efficiencyPct,
+      avgHr,
+      lowestHr,
+      hrDipMinuteOffset: Math.round(totalDurationMin * 0.35),
+      avgSpo2,
+      avgHrvMs,
+      respiratoryRate,
+      breathingDisturbancesPerHr: 0,
+      stageTotalsMin,
+      hypnogram,
+      overnightHrCurve: nightHr.slice(0, 24).map((v) => Math.round(v)),
+      overnightSpo2Curve: nightSpo2.slice(0, 24).map((v) => Number(v.toFixed(1))),
+      flags: [],
+    };
+  }
+
+  return sessions;
+}
+
+async function safeReadSamples(
+  dataType: HealthDataType,
+  startDate: string,
+  endDate: string,
+  limit = 500
+): Promise<HealthSample[]> {
+  try {
+    const Health = await getHealthPlugin();
+    const res = await Health.readSamples({
+      dataType,
+      startDate,
+      endDate,
+      limit,
+      ascending: true,
+    });
+    return res.samples ?? [];
+  } catch (err) {
+    console.warn(`[HealthConnect] Failed to read ${dataType}:`, err);
+    return [];
+  }
+}
+
+async function safeQueryDailySteps(
+  startDate: string,
+  endDate: string
+): Promise<Map<string, number>> {
+  const stepsByDate = new Map<string, number>();
+  try {
+    const Health = await getHealthPlugin();
+    const agg = await Health.queryAggregated({
+      dataType: 'steps',
+      startDate,
+      endDate,
+      bucket: 'day',
+      aggregation: 'sum',
+    });
+    for (const s of agg.samples ?? []) {
+      const dateKey = getLocalDateKey(new Date(s.startDate));
+      const count = Math.max(0, Math.round(s.values?.sum ?? s.value ?? 0));
+      stepsByDate.set(dateKey, (stepsByDate.get(dateKey) ?? 0) + count);
+    }
+    if (stepsByDate.size > 0) return stepsByDate;
+  } catch {
+    // Fallback to raw step samples
+  }
+
+  const rawSteps = await safeReadSamples('steps', startDate, endDate, 1000);
+  for (const s of rawSteps) {
+    const dateKey = getLocalDateKey(new Date(s.startDate));
+    stepsByDate.set(dateKey, (stepsByDate.get(dateKey) ?? 0) + Math.max(0, Math.round(s.value || 0)));
+  }
+  return stepsByDate;
+}
+
+async function fetchExistingHealthConnectWorkoutMarkers(sinceIso: string): Promise<{
+  markers: Set<string>;
+  signatures: Array<{ completedMs: number; durationSec: number }>;
+}> {
+  const markers = readSyncedWorkoutKeys();
+  const signatures: Array<{ completedMs: number; durationSec: number }> = [];
+
+  try {
+    const supabase = getEcosystemClient();
+    const session = await getSession();
+    if (!supabase || !session?.user?.id) {
+      return { markers, signatures };
+    }
+
+    const { data } = await supabase
+      .from('fitness_workout_logs')
+      .select('notes, completed_at, duration_sec, source')
+      .eq('user_id', session.user.id)
+      .gte('completed_at', sinceIso)
+      .limit(200);
+
+    for (const row of data ?? []) {
+      const notes = typeof row.notes === 'string' ? row.notes : '';
+      const match = /\[(hc:[^\]]+)\]/.exec(notes);
+      if (match?.[1]) {
+        markers.add(match[1]);
+      }
+      if (row.source === 'wearable' && row.completed_at) {
+        const completedMs = Date.parse(String(row.completed_at));
+        if (!Number.isNaN(completedMs)) {
+          signatures.push({
+            completedMs,
+            durationSec: Number(row.duration_sec) || 0,
+          });
+        }
+      }
+    }
+  } catch {
+    // Fall back to local marker set
+  }
+
+  return { markers, signatures };
+}
+
+/**
+ * Pulls the last 7 days of Sleep, Vitals (HR, HRV, SpO2, Respiratory Rate, Steps),
+ * and Workouts from Android Health Connect and upserts them into Supabase:
+ * - `fitness_sleep_sessions` (idempotent on `user_id,session_date`)
+ * - `fitness_daily_wellness` (idempotent on `user_id,wellness_date`)
+ * - `fitness_health_vitals` (idempotent on `user_id,recorded_date,wearable_provider`)
+ * - `fitness_workout_logs` (deduplicated so re-syncing never double-awards XP)
+ */
+export async function syncHealthConnectData(options: {
+  wearableProvider: WearableProviderId;
+  days?: number;
+  requestPermissionsIfNeeded?: boolean;
+}): Promise<HealthConnectSyncResult> {
+  const emptyResult = (error?: string, available = false): HealthConnectSyncResult => ({
+    available,
+    synced: false,
+    syncedAt: getLastHealthConnectSyncIso(),
+    sleepSessions: {},
+    latestSleep: null,
+    latestVitals: null,
+    todayWellness: null,
+    newWorkouts: [],
+    counts: { sleepNights: 0, wellnessDays: 0, newWorkouts: 0, skippedWorkouts: 0 },
+    error,
+  });
+
+  const availability = await checkHealthConnectAvailability();
+  if (!availability.available) {
+    return emptyResult(availability.reason, false);
+  }
+
+  try {
+    const Health = await getHealthPlugin();
+    const authStatus = await Health.checkAuthorization({
+      read: HEALTH_CONNECT_READ_TYPES,
+    });
+    let authorized = authStatus.readAuthorized ?? [];
+
+    if (authorized.length === 0 && options.requestPermissionsIfNeeded !== false) {
+      const req = await requestHealthConnectPermissions();
+      authorized = req.readAuthorized;
+      if (!req.granted) {
+        return emptyResult(req.reason ?? 'Health Connect permissions were not granted.', true);
+      }
+    }
+
+    if (authorized.length === 0) {
+      return emptyResult('Grant Health Connect permissions to sync wearable data.', true);
+    }
+
+    const days = Math.max(1, Math.min(30, options.days ?? 7));
+    const endDate = new Date();
+    const startDate = new Date(endDate.getTime() - days * 24 * 60 * 60 * 1000);
+    const startIso = startDate.toISOString();
+    const endIso = endDate.toISOString();
+
+    // Fetch all streams in parallel
+    const [
+      sleepSamples,
+      hrSamples,
+      hrvSamples,
+      spo2Samples,
+      respSamples,
+      stepsByDate,
+      workoutsRes,
+    ] = await Promise.all([
+      safeReadSamples('sleep', startIso, endIso, 200),
+      safeReadSamples('heartRate', startIso, endIso, 1500),
+      safeReadSamples('heartRateVariability', startIso, endIso, 400),
+      safeReadSamples('oxygenSaturation', startIso, endIso, 400),
+      safeReadSamples('respiratoryRate', startIso, endIso, 400),
+      safeQueryDailySteps(startIso, endIso),
+      Health.queryWorkouts({
+        startDate: startIso,
+        endDate: endIso,
+        limit: 100,
+        ascending: false,
+      }).catch((err) => {
+        console.warn('[HealthConnect] Failed to query workouts:', err);
+        return { workouts: [] as Workout[] };
+      }),
+    ]);
+
+    // 1. Sleep sessions & stages → upsert into `fitness_sleep_sessions`
+    const sleepSessions = buildSleepSessionsFromSamples(
+      sleepSamples,
+      hrSamples,
+      spo2Samples,
+      hrvSamples,
+      respSamples
+    );
+    const sortedSleepDates = Object.keys(sleepSessions).sort();
+    for (const dateKey of sortedSleepDates) {
+      await syncWearableSleepToSupabase(sleepSessions[dateKey], options.wearableProvider);
+    }
+    const latestSleep =
+      sortedSleepDates.length > 0
+        ? sleepSessions[sortedSleepDates[sortedSleepDates.length - 1]]
+        : null;
+
+    // 2. Daily Vitals & Wellness → upsert into `fitness_health_vitals` & `fitness_daily_wellness`
+    const dailyVitalsDates = new Set<string>();
+    const hrByDate = new Map<string, number[]>();
+    const hrvByDate = new Map<string, number[]>();
+    const spo2ByDate = new Map<string, number[]>();
+    const respByDate = new Map<string, number[]>();
+
+    for (const s of hrSamples) {
+      if (s.value <= 25 || s.value >= 230) continue;
+      const d = getLocalDateKey(new Date(s.startDate));
+      dailyVitalsDates.add(d);
+      const list = hrByDate.get(d) ?? [];
+      list.push(s.value);
+      hrByDate.set(d, list);
+    }
+    for (const s of hrvSamples) {
+      if (s.value <= 0) continue;
+      const d = getLocalDateKey(new Date(s.startDate));
+      dailyVitalsDates.add(d);
+      const list = hrvByDate.get(d) ?? [];
+      list.push(s.value);
+      hrvByDate.set(d, list);
+    }
+    for (const s of spo2Samples) {
+      if (s.value < 70 || s.value > 100) continue;
+      const d = getLocalDateKey(new Date(s.startDate));
+      dailyVitalsDates.add(d);
+      const list = spo2ByDate.get(d) ?? [];
+      list.push(s.value);
+      spo2ByDate.set(d, list);
+    }
+    for (const s of respSamples) {
+      if (s.value <= 0) continue;
+      const d = getLocalDateKey(new Date(s.startDate));
+      dailyVitalsDates.add(d);
+      const list = respByDate.get(d) ?? [];
+      list.push(s.value);
+      respByDate.set(d, list);
+    }
+    for (const d of stepsByDate.keys()) {
+      dailyVitalsDates.add(d);
+    }
+
+    const sortedVitalsDates = Array.from(dailyVitalsDates).sort();
+    const hrvTrend7d: number[] = [];
+    for (const d of sortedVitalsDates.slice(-7)) {
+      const vals = hrvByDate.get(d) ?? [];
+      if (vals.length > 0) {
+        hrvTrend7d.push(Math.round(averageOf(vals)));
+      }
+    }
+
+    let latestVitals: HealthVitalsSnapshot | null = null;
+    let todayWellness: DailyWellnessSnapshot | null = null;
+    const todayKey = getLocalDateKey(endDate);
+    let wellnessDays = 0;
+
+    for (const dateKey of sortedVitalsDates) {
+      const dayHr = hrByDate.get(dateKey) ?? [];
+      const dayHrv = hrvByDate.get(dateKey) ?? [];
+      const daySpo2 = spo2ByDate.get(dateKey) ?? [];
+      const dayResp = respByDate.get(dateKey) ?? [];
+      const daySteps = stepsByDate.get(dateKey) ?? 0;
+
+      if (dayHr.length > 0 || dayHrv.length > 0 || daySpo2.length > 0 || dayResp.length > 0) {
+        const hrvMs = dayHrv.length > 0 ? Math.round(averageOf(dayHrv)) : 0;
+        const restingHr = dayHr.length > 0 ? Math.round(Math.min(...dayHr)) : 0;
+        const spo2Pct = daySpo2.length > 0 ? Number(averageOf(daySpo2).toFixed(1)) : 0;
+        const respiratoryRate = dayResp.length > 0 ? Number(averageOf(dayResp).toFixed(1)) : 0;
+        const hrvBaselineMs =
+          hrvTrend7d.length > 0 ? Math.round(averageOf(hrvTrend7d)) : hrvMs;
+
+        const vitalsSnapshot: HealthVitalsSnapshot = {
+          recordedDate: dateKey,
+          readinessScore: hrvMs > 0 ? Math.max(45, Math.min(98, Math.round(55 + hrvMs * 0.45))) : 0,
+          strainScore: daySteps > 0 ? Number(Math.min(20, (daySteps / 10000) * 11).toFixed(1)) : 0,
+          hrvMs,
+          hrvBaselineMs,
+          restingHr,
+          spo2Pct,
+          wristTempDeltaC: 0,
+          vo2Max: 0,
+          respiratoryRate,
+          stressEdaScore: 0,
+          ecgStatus: 'Health Connect',
+          hrvTrend7d: hrvTrend7d.length >= 2 ? hrvTrend7d : hrvMs > 0 ? [hrvMs] : [],
+        };
+
+        await syncHealthVitalsToSupabase(vitalsSnapshot, options.wearableProvider);
+        latestVitals = vitalsSnapshot;
+      }
+
+      if (daySteps > 0 || dayHr.length > 0) {
+        const existingRemote = await fetchDailyWellnessFromSupabase(dateKey);
+        const existingLocal = getLocalDailyWellness(dateKey);
+        const base = existingRemote ?? existingLocal;
+
+        const mergedSteps = Math.max(daySteps, base?.steps ?? 0);
+        const wellnessSnapshot: DailyWellnessSnapshot = {
+          wellnessDate: dateKey,
+          steps: mergedSteps,
+          stepGoal: base?.stepGoal ?? 10000,
+          distanceKm: Number((mergedSteps * 0.00076).toFixed(2)),
+          activeCalories: base?.activeCalories ?? 0,
+          hydrationMl: base?.hydrationMl ?? 0,
+          hydrationGoalMl: base?.hydrationGoalMl ?? 2500,
+          mindfulMinutes: base?.mindfulMinutes ?? 0,
+          mindfulGoalMin: base?.mindfulGoalMin ?? 15,
+          weightKg: base?.weightKg ?? null,
+          hrAlerts: base?.hrAlerts ?? [],
+        };
+
+        await syncDailyWellnessToSupabase(wellnessSnapshot);
+        wellnessDays += 1;
+        if (dateKey === todayKey) {
+          saveLocalDailyWellness(wellnessSnapshot);
+          todayWellness = wellnessSnapshot;
+        }
+      }
+    }
+
+    // 3. Workouts → deduplicated upsert into `fitness_workout_logs` (never double-awards XP)
+    const sinceForDedupIso = new Date(startDate.getTime() - 24 * 60 * 60 * 1000).toISOString();
+    const { markers: existingMarkers, signatures: existingSignatures } =
+      await fetchExistingHealthConnectWorkoutMarkers(sinceForDedupIso);
+
+    const newWorkouts: WorkoutLogEntry[] = [];
+    let skippedWorkouts = 0;
+
+    for (const workout of workoutsRes.workouts ?? []) {
+      const durationSec = Math.max(60, Math.round(workout.duration || 0));
+      const startMs = Date.parse(workout.startDate);
+      const endMs = Date.parse(workout.endDate || workout.startDate);
+      if (Number.isNaN(startMs)) continue;
+
+      const dedupKey = buildWorkoutDedupKey(workout);
+      const duplicateByMarker = existingMarkers.has(dedupKey);
+      const duplicateBySignature = existingSignatures.some(
+        (sig) =>
+          Math.abs(sig.completedMs - endMs) < 60_000 &&
+          Math.abs(sig.durationSec - durationSec) < 30
+      );
+
+      if (duplicateByMarker || duplicateBySignature) {
+        skippedWorkouts += 1;
+        continue;
+      }
+
+      const workoutHr = hrSamples
+        .filter((h) => {
+          const t = Date.parse(h.startDate);
+          return t >= startMs && t <= endMs && h.value > 35 && h.value < 230;
+        })
+        .map((h) => h.value);
+
+      const avgHr = workoutHr.length > 0 ? Math.round(averageOf(workoutHr)) : null;
+      const maxHr = workoutHr.length > 0 ? Math.round(Math.max(...workoutHr)) : null;
+      const caloriesBurned = Math.max(
+        0,
+        Math.round(workout.totalEnergyBurned ?? (durationSec / 60) * 6.5)
+      );
+
+      const entry: WorkoutLogEntry = {
+        id: `hc-${dedupKey}`,
+        workoutTitle: formatWorkoutTitle(workout.workoutType, workout.sourceName),
+        category: mapWorkoutTypeToCategory(workout.workoutType),
+        source: 'wearable',
+        sourceType: 'freestyle',
+        activityType: workout.workoutType,
+        startedAt: workout.startDate,
+        durationSec,
+        caloriesBurned,
+        avgHr,
+        maxHr,
+        hrZones: null,
+        rpe: 6,
+        wearableProvider: options.wearableProvider,
+        notes: `Synced via Health Connect${workout.sourceName ? ` (${workout.sourceName})` : ''} [${dedupKey}]`,
+        completedAt: workout.endDate || workout.startDate,
+      };
+
+      const insertedId = await syncWorkoutLogToSupabase(entry);
+      if (insertedId) {
+        entry.id = insertedId;
+      }
+      existingMarkers.add(dedupKey);
+      newWorkouts.push(entry);
+    }
+
+    saveSyncedWorkoutKeys(existingMarkers);
+
+    const syncedAt = new Date().toISOString();
+    saveLastHealthConnectSyncIso(syncedAt);
+
+    return {
+      available: true,
+      synced: true,
+      syncedAt,
+      sleepSessions,
+      latestSleep,
+      latestVitals,
+      todayWellness,
+      newWorkouts,
+      counts: {
+        sleepNights: sortedSleepDates.length,
+        wellnessDays,
+        newWorkouts: newWorkouts.length,
+        skippedWorkouts,
+      },
+    };
+  } catch (err) {
+    return emptyResult(
+      err instanceof Error ? err.message : 'Health Connect sync failed.',
+      true
+    );
+  }
+}

@@ -46,6 +46,20 @@ import {
   WEARABLE_PROVIDERS_CATALOG,
 } from '../services/wearableAdapter';
 import {
+  checkHealthConnectAvailability,
+  getLastHealthConnectSyncIso,
+  isNativeHealthPlatform,
+  requestHealthConnectPermissions,
+  syncHealthConnectData,
+  type HealthConnectSyncResult,
+} from '../services/healthConnectService';
+import {
+  bleHrManager,
+  estimateLiveCaloriesPerSecond,
+  getHeartRateZone,
+  type BleHrState,
+} from '../services/liveMetricsService';
+import {
   deleteLocalWorkoutLogMeta,
   deleteSavedPlaylistFromSupabase,
   deleteWorkoutLogFromSupabase,
@@ -371,6 +385,17 @@ export interface SomatraContextValue {
   hasTelemetry: boolean;
   connectWearable: (id?: WearableProviderId) => void;
   disconnectWearable: () => void;
+  healthConnectAvailable: boolean;
+  healthConnectSyncing: boolean;
+  healthConnectLastSyncedAt: string | null;
+  healthConnectStatusMessage: string | null;
+  syncHealthConnect: (options?: {
+    wearableProvider?: WearableProviderId;
+    requestPermissionsIfNeeded?: boolean;
+  }) => Promise<HealthConnectSyncResult>;
+  bleHrState: BleHrState;
+  connectBleHrSensor: () => Promise<BleHrState>;
+  disconnectBleHrSensor: () => Promise<void>;
   hasSensor: (capability: SensorCapabilityKey) => boolean;
   sleepTelemetry: SleepSessionTelemetry | null;
   wearableSleepSessions: Record<string, SleepSessionTelemetry>;
@@ -580,6 +605,13 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
   const [vitalsTelemetry, setVitalsTelemetry] = useState<HealthVitalsSnapshot | null>(null);
   const [dailyWellness, setDailyWellness] = useState<DailyWellnessSnapshot | null>(null);
+  const [healthConnectAvailable, setHealthConnectAvailable] = useState<boolean>(false);
+  const [healthConnectSyncing, setHealthConnectSyncing] = useState<boolean>(false);
+  const [healthConnectLastSyncedAt, setHealthConnectLastSyncedAt] = useState<string | null>(() =>
+    getLastHealthConnectSyncIso()
+  );
+  const [healthConnectStatusMessage, setHealthConnectStatusMessage] = useState<string | null>(null);
+  const [bleHrState, setBleHrState] = useState<BleHrState>(() => bleHrManager.getState());
 
   // Strict rule: simulated wearable telemetry is ONLY active in Demo Mode or when a wearable is explicitly connected
   const hasTelemetry = isDemoMode || isWearableConnected;
@@ -867,6 +899,30 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 ? 0.85
                 : 1.0;
 
+        const bleSnap = bleHrManager.getState();
+        if (bleSnap.status === 'connected' && bleSnap.liveBpm !== null) {
+          const bpm = bleSnap.liveBpm;
+          const zone = bleSnap.liveZone ?? getHeartRateZone(bpm);
+          const { level: hrEffort, rpe: hrRpe } = deriveEffortFromHrZone(zone);
+          const kcalPerSec = estimateLiveCaloriesPerSecond({
+            bpm,
+            kcalPerMinFallback: baseKcalPerSec * 60,
+          });
+          const nextAccum = prev.accumulatedCalories + kcalPerSec;
+          return {
+            ...prev,
+            elapsedSec: nextElapsed,
+            videoElapsedSec: nextVideoElapsed,
+            liveHrBpm: bpm,
+            liveZone: zone,
+            accumulatedCalories: nextAccum,
+            liveCalories: Math.round(nextAccum),
+            hrHistory: [...prev.hrHistory.slice(-599), bpm],
+            effortLevel: prev.hasUserSelectedEffort ? prev.effortLevel : hrEffort,
+            selectedRpe: prev.hasUserSelectedEffort ? prev.selectedRpe : hrRpe,
+          };
+        }
+
         if (!isDemoMode) {
           const nextAccum = prev.accumulatedCalories + baseKcalPerSec * effortMultiplier;
           return {
@@ -1056,10 +1112,116 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setActiveWearableIdState(id);
   }, []);
 
-  const connectWearable = useCallback((id?: WearableProviderId) => {
-    if (id) setActiveWearableIdState(id);
-    setIsWearableConnected(true);
+  useEffect(() => {
+    return bleHrManager.subscribe((next) => {
+      setBleHrState(next);
+    });
   }, []);
+
+  const connectBleHrSensor = useCallback(async (): Promise<BleHrState> => {
+    return bleHrManager.connect();
+  }, []);
+
+  const disconnectBleHrSensor = useCallback(async (): Promise<void> => {
+    await bleHrManager.disconnect();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void checkHealthConnectAvailability().then((res) => {
+      if (!cancelled) {
+        setHealthConnectAvailable(res.available);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const syncHealthConnect = useCallback(
+    async (options?: {
+      wearableProvider?: WearableProviderId;
+      requestPermissionsIfNeeded?: boolean;
+    }): Promise<HealthConnectSyncResult> => {
+      const providerId = options?.wearableProvider ?? activeWearableId;
+      setHealthConnectSyncing(true);
+      setHealthConnectStatusMessage(null);
+      try {
+        const res = await syncHealthConnectData({
+          wearableProvider: providerId,
+          days: 7,
+          requestPermissionsIfNeeded: options?.requestPermissionsIfNeeded ?? true,
+        });
+
+        setHealthConnectAvailable(res.available);
+
+        if (res.synced) {
+          if (Object.keys(res.sleepSessions).length > 0) {
+            setWearableSleepSessions((prev) => ({ ...prev, ...res.sleepSessions }));
+          }
+          if (res.latestSleep) {
+            setSleepTelemetry(res.latestSleep);
+          }
+          if (res.latestVitals) {
+            setVitalsTelemetry(res.latestVitals);
+          }
+          if (res.todayWellness) {
+            setDailyWellness((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    steps: Math.max(prev.steps, res.todayWellness!.steps),
+                    distanceKm: Math.max(prev.distanceKm, res.todayWellness!.distanceKm),
+                  }
+                : res.todayWellness
+            );
+          }
+          if (res.newWorkouts.length > 0) {
+            setWorkoutLogs((prev) => {
+              const existingIds = new Set(prev.map((w) => w.id));
+              const fresh = res.newWorkouts.filter((w) => !existingIds.has(w.id));
+              return fresh.length > 0 ? [...fresh, ...prev] : prev;
+            });
+          }
+          if (res.syncedAt) {
+            setHealthConnectLastSyncedAt(res.syncedAt);
+          }
+          setIsWearableConnected(true);
+        } else if (res.error && res.available) {
+          setHealthConnectStatusMessage(res.error);
+        }
+
+        return res;
+      } finally {
+        setHealthConnectSyncing(false);
+      }
+    },
+    [activeWearableId]
+  );
+
+  const connectWearable = useCallback(
+    (id?: WearableProviderId) => {
+      const targetId = id ?? activeWearableId;
+      if (id) setActiveWearableIdState(id);
+      setIsWearableConnected(true);
+
+      // On Android native, automatically trigger Health Connect permissions + initial 7-day sync
+      if (isNativeHealthPlatform()) {
+        void requestHealthConnectPermissions().then((perm) => {
+          setHealthConnectAvailable(perm.available);
+          if (perm.granted) {
+            void syncHealthConnect({
+              wearableProvider: targetId,
+              requestPermissionsIfNeeded: false,
+            });
+          } else if (perm.available && perm.reason) {
+            setHealthConnectStatusMessage(perm.reason);
+          }
+        });
+      }
+    },
+    [activeWearableId, syncHealthConnect]
+  );
 
   const disconnectWearable = useCallback(() => {
     setIsWearableConnected(false);
@@ -2237,6 +2399,14 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     hasTelemetry,
     connectWearable,
     disconnectWearable,
+    healthConnectAvailable,
+    healthConnectSyncing,
+    healthConnectLastSyncedAt,
+    healthConnectStatusMessage,
+    syncHealthConnect,
+    bleHrState,
+    connectBleHrSensor,
+    disconnectBleHrSensor,
     hasSensor,
     sleepTelemetry,
     wearableSleepSessions,

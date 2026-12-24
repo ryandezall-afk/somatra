@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Bluetooth,
   CheckCircle2,
   Flame,
   Gauge,
@@ -120,6 +121,9 @@ export const Screen09ActivePlayer: React.FC = () => {
     selectedVideo,
     activeWearableId,
     hasTelemetry,
+    bleHrState,
+    connectBleHrSensor,
+    disconnectBleHrSensor,
     videos,
     startWorkout,
     advanceToNextInQueue,
@@ -642,6 +646,39 @@ export const Screen09ActivePlayer: React.FC = () => {
             </h1>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            <TactileButton
+              type="button"
+              onClick={() => {
+                if (bleHrState.status === 'connected') {
+                  void disconnectBleHrSensor();
+                } else {
+                  void connectBleHrSensor();
+                }
+              }}
+              className={`inline-flex min-h-[44px] items-center gap-2 rounded-2xl px-3.5 py-2 text-xs font-extrabold transition ${
+                bleHrState.status === 'connected'
+                  ? 'bg-[#EF233C]/18 text-white ring-1 ring-[#EF233C]/45 hover:bg-[#EF233C]/28'
+                  : 'bg-white/8 text-slate-200 ring-1 ring-white/12 hover:bg-white/14'
+              }`}
+            >
+              {bleHrState.status === 'connected' ? (
+                <>
+                  <Heart className="h-3.5 w-3.5 animate-pulse text-[#EF233C]" fill="#EF233C" />
+                  <span className="font-mono-telemetry tabular-nums">
+                    {bleHrState.liveBpm !== null ? `${bleHrState.liveBpm} BPM` : 'HR Live'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Bluetooth className="h-3.5 w-3.5 text-[#EF233C]" />
+                  <span>
+                    {bleHrState.status === 'scanning' || bleHrState.status === 'connecting'
+                      ? 'Pairing HR…'
+                      : 'Connect HR Sensor'}
+                  </span>
+                </>
+              )}
+            </TactileButton>
             <TactileButton
               type="button"
               onClick={toggleTvMode}
