@@ -31,21 +31,21 @@ import {
 } from 'lucide-react';
 import { useSomatra } from '../state/SomatraContext';
 import {
-  buildOfficialYouTubeEmbedUrl,
   formatClockTimer,
   formatDurationLabel,
 } from '../services/youtubeCatalog';
 import { WEARABLE_PROVIDERS_CATALOG } from '../services/wearableAdapter';
 import {
+  computeTrainingLoad,
   computeWorkoutTimeMetrics,
   EFFORT_LEVEL_LIST,
   EFFORT_LEVEL_META,
 } from '../services/workoutMetrics';
 import type { WorkoutCategory } from '../types/somatra';
 import {
-  loadYouTubeIframeApi,
-  type YTPlayerInstance,
-} from '../components/player/youtubeIframeApi';
+  UniversalYouTubePlayer,
+  type UniversalYouTubePlayerHandle,
+} from '../components/player/UniversalYouTubePlayer';
 import {
   AnimatedNumber,
   AnimatedTelemetryChart,
@@ -54,6 +54,9 @@ import {
   SOMATRA_SPRING,
   TactileButton,
 } from '../components/motion/MotionPrimitives';
+
+const PLAY_AUTO_HIDE_MS = 2000;
+const INTERACTION_AUTO_HIDE_MS = 2500;
 
 const ZONE_META: Record<1 | 2 | 3 | 4 | 5, { short: string; name: string; color: string; bg: string }> = {
   1: { short: 'Zone 1', name: 'Warmup', color: '#94A3B8', bg: 'rgba(148,163,184,0.22)' },
@@ -136,6 +139,7 @@ export const Screen09ActivePlayer: React.FC = () => {
     minimizeWorkout,
     setWorkoutFullscreen,
     setWorkoutEffortLevel,
+    setWorkoutRpe,
     restartActiveWorkout,
     finishActiveWorkout,
     openCreatorProfile,
@@ -144,16 +148,12 @@ export const Screen09ActivePlayer: React.FC = () => {
     navigateTo,
   } = useSomatra();
 
-  const playerMountRef = useRef<HTMLDivElement | null>(null);
-  const videoStageBoxRef = useRef<HTMLDivElement | null>(null);
-  const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
-  const loadedVideoIdRef = useRef<string | null>(null);
+  const playerRef = useRef<UniversalYouTubePlayerHandle | null>(null);
   const playerWrapperRef = useRef<HTMLDivElement | null>(null);
   const wasNativeFullscreenRef = useRef(false);
   const lastAutoFsSessionRef = useRef<number | null>(null);
   const fadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [ytApiFailed, setYtApiFailed] = useState(false);
   const [ytReady, setYtReady] = useState(false);
   const [playerCurrentTime, setPlayerCurrentTime] = useState(0);
   const [playerDuration, setPlayerDuration] = useState(0);
@@ -162,6 +162,7 @@ export const Screen09ActivePlayer: React.FC = () => {
   const [isMuted, setIsMuted] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [isHoveringControls, setIsHoveringControls] = useState(false);
+  const [rpePickerOpen, setRpePickerOpen] = useState(false);
 
   const [localFallbackFullscreen, setLocalFallbackFullscreen] = useState<boolean>(false);
   const [isTvMode, setIsTvMode] = useState<boolean>(false);
@@ -257,13 +258,41 @@ export const Screen09ActivePlayer: React.FC = () => {
   const finishRef = useRef(handleFinishWorkout);
   finishRef.current = handleFinishWorkout;
 
-  // Reveal custom bottom controls & schedule 3s auto-fade while playing
+  // Reveal custom bottom controls & schedule snappy auto-hide timers:
+  // - 2.0s immediately upon entering PLAYING (start, resume, or video transition)
+  // - 2.5s on any tap or interaction
+  // - Always visible while PAUSED or editing RPE
   const clearFadeTimer = useCallback(() => {
     if (fadeTimerRef.current) {
       globalThis.clearTimeout(fadeTimerRef.current);
       fadeTimerRef.current = null;
     }
   }, []);
+
+  const scheduleAutoHide = useCallback(
+    (delayMs: number) => {
+      clearFadeTimer();
+      if (
+        session.isPlaying &&
+        !session.isPauseOverlayOpen &&
+        !isHoveringControls &&
+        !isScrubbing &&
+        !rpePickerOpen
+      ) {
+        fadeTimerRef.current = globalThis.setTimeout(() => {
+          setControlsVisible(false);
+        }, delayMs);
+      }
+    },
+    [
+      session.isPlaying,
+      session.isPauseOverlayOpen,
+      isHoveringControls,
+      isScrubbing,
+      rpePickerOpen,
+      clearFadeTimer,
+    ]
+  );
 
   const hideControls = useCallback(() => {
     clearFadeTimer();
@@ -272,61 +301,53 @@ export const Screen09ActivePlayer: React.FC = () => {
 
   const revealControls = useCallback(() => {
     setControlsVisible(true);
-    clearFadeTimer();
-    if (session.isPlaying && !session.isPauseOverlayOpen && !isHoveringControls && !isScrubbing) {
-      fadeTimerRef.current = globalThis.setTimeout(() => {
-        setControlsVisible(false);
-      }, 3000);
-    }
-  }, [session.isPlaying, session.isPauseOverlayOpen, isHoveringControls, isScrubbing, clearFadeTimer]);
+    scheduleAutoHide(INTERACTION_AUTO_HIDE_MS);
+  }, [scheduleAutoHide]);
+
+  const handlePlayerStateChange = useCallback(
+    (playerState: number) => {
+      // YT.PlayerState.PLAYING === 1
+      if (playerState === 1) {
+        scheduleAutoHide(PLAY_AUTO_HIDE_MS);
+      } else if (playerState === 2) {
+        // YT.PlayerState.PAUSED === 2
+        clearFadeTimer();
+        setControlsVisible(true);
+      }
+    },
+    [scheduleAutoHide, clearFadeTimer]
+  );
 
   useEffect(() => {
-    if (!session.isPlaying || session.isPauseOverlayOpen || isHoveringControls || isScrubbing) {
+    if (
+      !session.isPlaying ||
+      session.isPauseOverlayOpen ||
+      isHoveringControls ||
+      isScrubbing ||
+      rpePickerOpen
+    ) {
       setControlsVisible(true);
       clearFadeTimer();
       return;
     }
-    clearFadeTimer();
-    fadeTimerRef.current = globalThis.setTimeout(() => {
-      setControlsVisible(false);
-    }, 3000);
+    scheduleAutoHide(PLAY_AUTO_HIDE_MS);
     return clearFadeTimer;
-  }, [session.isPlaying, session.isPauseOverlayOpen, isHoveringControls, isScrubbing, clearFadeTimer]);
+  }, [
+    session.isPlaying,
+    session.isPauseOverlayOpen,
+    session.video.youtubeVideoId,
+    isHoveringControls,
+    isScrubbing,
+    rpePickerOpen,
+    scheduleAutoHide,
+    clearFadeTimer,
+  ]);
 
-  // Sync YT.Player internal canvas dimensions with the 16:9 wrapper box
-  const syncPlayerSize = useCallback(() => {
-    const box = videoStageBoxRef.current;
-    const player = ytPlayerRef.current;
-    if (!box) return;
-    const rect = box.getBoundingClientRect();
-    const w = Math.round(rect.width);
-    const h = Math.round(rect.height);
-    if (w > 0 && h > 0 && player && typeof player.setSize === 'function') {
-      try {
-        player.setSize(w, h);
-      } catch {
-        // ignore
-      }
-    }
-    const iframe = playerMountRef.current?.querySelector('iframe');
-    if (iframe) {
-      iframe.removeAttribute('width');
-      iframe.removeAttribute('height');
-      iframe.style.width = '100%';
-      iframe.style.height = '100%';
-    }
-  }, []);
-
+  // Reset timeline counters cleanly whenever the active video changes in a session
   useEffect(() => {
-    const box = videoStageBoxRef.current;
-    if (!box || typeof ResizeObserver === 'undefined') return;
-    syncPlayerSize();
-    const observer = new ResizeObserver(() => {
-      syncPlayerSize();
-    });
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, [syncPlayerSize, ytReady, isFullscreen]);
+    setPlayerCurrentTime(0);
+    setPlayerDuration(session.video.durationSec);
+  }, [session.video.youtubeVideoId, session.video.durationSec]);
 
   const wearable = WEARABLE_PROVIDERS_CATALOG[activeWearableId];
   const zoneInfo = session.liveZone ? ZONE_META[session.liveZone] : null;
@@ -413,156 +434,28 @@ export const Screen09ActivePlayer: React.FC = () => {
     };
   }, []);
 
-  const origin =
-    typeof window !== 'undefined' && window.location.origin.startsWith('http')
-      ? window.location.origin
-      : undefined;
-
-  // Mount official YouTube IFrame Player JS API (`YT.Player`)
-  useEffect(() => {
-    let cancelled = false;
-    const videoId = session.video.youtubeVideoId;
-
-    // If player already mounted, just load the new video ID seamlessly
-    if (ytPlayerRef.current && ytReady) {
-      if (loadedVideoIdRef.current !== videoId) {
-        loadedVideoIdRef.current = videoId;
-        setPlayerCurrentTime(0);
-        setPlayerDuration(session.video.durationSec);
-        try {
-          ytPlayerRef.current.loadVideoById(videoId, 0);
-        } catch {
-          // ignore
-        }
-      }
-      return;
+  const handleTimeUpdate = useCallback((currentTime: number, duration: number) => {
+    if (Number.isFinite(currentTime) && currentTime >= 0) {
+      setPlayerCurrentTime(currentTime);
     }
-
-    void loadYouTubeIframeApi()
-      .then((YT) => {
-        if (cancelled || !playerMountRef.current) return;
-        // Ensure a fresh inner target element for YT.Player
-        playerMountRef.current.innerHTML = '';
-        const hostEl = document.createElement('div');
-        hostEl.className = 'h-full w-full';
-        playerMountRef.current.appendChild(hostEl);
-
-        loadedVideoIdRef.current = videoId;
-        const player = new YT.Player(hostEl, {
-          videoId,
-          host: 'https://www.youtube-nocookie.com',
-          width: '100%',
-          height: '100%',
-          playerVars: {
-            autoplay: 1,
-            controls: 0,
-            disablekb: 1,
-            fs: 0,
-            rel: 0,
-            modestbranding: 1,
-            enablejsapi: 1,
-            playsinline: 1,
-            ...(origin ? { origin } : {}),
-          },
-          events: {
-            onReady: (ev) => {
-              if (cancelled) return;
-              setYtReady(true);
-              setYtApiFailed(false);
-              try {
-                const dur = ev.target.getDuration();
-                if (dur > 0) setPlayerDuration(dur);
-                ev.target.setVolume(volume);
-                if (isMuted) ev.target.mute();
-              } catch {
-                // ignore
-              }
-              syncPlayerSize();
-              globalThis.requestAnimationFrame(() => {
-                if (!cancelled) syncPlayerSize();
-              });
-            },
-            onStateChange: (ev) => {
-              if (cancelled) return;
-              if (ev.data === 0) {
-                if (hasNextRef.current) {
-                  advanceRef.current();
-                } else {
-                  finishRef.current();
-                }
-              }
-            },
-          },
-        });
-        ytPlayerRef.current = player;
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setYtApiFailed(true);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session.video.youtubeVideoId]);
-
-  // Destroy YT.Player cleanly on unmount
-  useEffect(() => {
-    return () => {
-      try {
-        ytPlayerRef.current?.destroy();
-      } catch {
-        // ignore
-      }
-      ytPlayerRef.current = null;
-      loadedVideoIdRef.current = null;
-    };
+    if (Number.isFinite(duration) && duration > 0) {
+      setPlayerDuration(duration);
+    }
   }, []);
 
-  // Poll YT.Player current time & duration smoothly for scrubbable timeline
-  useEffect(() => {
-    if (!ytReady || isScrubbing) return;
-    const poll = globalThis.setInterval(() => {
-      const p = ytPlayerRef.current;
-      if (!p) return;
-      try {
-        const cur = p.getCurrentTime();
-        const dur = p.getDuration();
-        if (Number.isFinite(cur) && cur >= 0) setPlayerCurrentTime(cur);
-        if (Number.isFinite(dur) && dur > 0) setPlayerDuration(dur);
-      } catch {
-        // ignore
-      }
-    }, 300);
-    return () => globalThis.clearInterval(poll);
-  }, [ytReady, isScrubbing]);
-
-  // Sync play/pause state with YT.Player
-  useEffect(() => {
-    const p = ytPlayerRef.current;
-    if (!p || !ytReady) return;
-    try {
-      if (session.isPauseOverlayOpen || !session.isPlaying) {
-        p.pauseVideo();
-      } else {
-        p.playVideo();
-      }
-    } catch {
-      // ignore
+  const handleVideoEnded = useCallback(() => {
+    if (hasNextRef.current) {
+      advanceRef.current();
+    } else {
+      finishRef.current();
     }
-  }, [session.isPlaying, session.isPauseOverlayOpen, ytReady]);
+  }, []);
 
   const handleSeekTo = useCallback(
     (seconds: number) => {
       const clamped = Math.max(0, Math.min(effectiveVideoDuration, seconds));
       setPlayerCurrentTime(clamped);
-      try {
-        ytPlayerRef.current?.seekTo(clamped, true);
-      } catch {
-        // ignore
-      }
+      playerRef.current?.seekTo(clamped, true);
       revealControls();
     },
     [effectiveVideoDuration, revealControls]
@@ -576,17 +469,13 @@ export const Screen09ActivePlayer: React.FC = () => {
   );
 
   const handleToggleMute = useCallback(() => {
-    const p = ytPlayerRef.current;
     setIsMuted((prev) => {
       const next = !prev;
-      try {
-        if (next) p?.mute();
-        else {
-          p?.unMute();
-          p?.setVolume(volume > 0 ? volume : 80);
-        }
-      } catch {
-        // ignore
+      if (next) {
+        playerRef.current?.mute();
+      } else {
+        playerRef.current?.unMute();
+        playerRef.current?.setVolume(volume > 0 ? volume : 80);
       }
       return next;
     });
@@ -598,26 +487,16 @@ export const Screen09ActivePlayer: React.FC = () => {
       const clean = Math.max(0, Math.min(100, Math.round(nextVol)));
       setVolume(clean);
       setIsMuted(clean === 0);
-      try {
-        const p = ytPlayerRef.current;
-        if (clean === 0) {
-          p?.mute();
-        } else {
-          p?.unMute();
-          p?.setVolume(clean);
-        }
-      } catch {
-        // ignore
+      if (clean === 0) {
+        playerRef.current?.mute();
+      } else {
+        playerRef.current?.unMute();
+        playerRef.current?.setVolume(clean);
       }
       revealControls();
     },
     [revealControls]
   );
-
-  const fallbackEmbedUrl = buildOfficialYouTubeEmbedUrl(session.video.youtubeVideoId, {
-    autoplay: true,
-    origin,
-  });
 
   const recoverySwapVideos = videos
     .filter((v) => v.id !== session.video.id)
@@ -638,9 +517,9 @@ export const Screen09ActivePlayer: React.FC = () => {
     <div className="mx-auto max-w-6xl space-y-4">
       {/* Top Inline Action Bar (hidden when fullscreen) */}
       {!isFullscreen && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <span className="text-[11px] font-bold uppercase tracking-widest text-[#00F5A0]">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 w-full sm:flex-1">
+            <span className="block text-[11px] font-bold uppercase tracking-widest text-[#00F5A0]">
               Active Workout {session.queue.length > 1 ? `· Video ${session.queueIndex + 1}/${session.queue.length}` : ''}
             </span>
             <h1 className="truncate text-lg font-extrabold text-white sm:text-xl">
@@ -661,7 +540,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                   void connectBleHrSensor();
                 }
               }}
-              className={`inline-flex min-h-[44px] items-center gap-2 rounded-2xl px-3.5 py-2 text-xs font-extrabold transition ${
+              className={`inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-2xl px-3.5 py-2 text-xs font-extrabold transition ${
                 bleHrState.status === 'connected'
                   ? 'bg-[#EF233C]/18 text-white ring-1 ring-[#EF233C]/45 hover:bg-[#EF233C]/28'
                   : 'bg-white/8 text-slate-200 ring-1 ring-white/12 hover:bg-white/14'
@@ -688,7 +567,7 @@ export const Screen09ActivePlayer: React.FC = () => {
             <TactileButton
               type="button"
               onClick={toggleTvMode}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl bg-[#00D9F5]/15 px-3.5 py-2 text-xs font-extrabold text-[#00D9F5] ring-1 ring-[#00D9F5]/35 hover:bg-[#00D9F5]/25"
+              className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-2xl bg-[#00D9F5]/15 px-3.5 py-2 text-xs font-extrabold text-[#00D9F5] ring-1 ring-[#00D9F5]/35 hover:bg-[#00D9F5]/25"
             >
               <Tv className="h-4 w-4 shrink-0" />
               <span>TV / Fullscreen</span>
@@ -709,76 +588,67 @@ export const Screen09ActivePlayer: React.FC = () => {
       <div className={isFullscreen ? 'block' : 'workout-player-grid'}>
         {/* Left Column: Official YouTube Player + Live HR Curve & Creator Footer */}
         <div className="min-w-0 space-y-4">
-          {/* Official 100% ToS-Compliant YouTube Embedded Player Container (Persistent across Fullscreen/TV <-> Inline) */}
+          {/* Unified Bulletproof YouTube Embedded Player Container (Persistent across Fullscreen/TV <-> Inline) */}
           <div
             ref={playerWrapperRef}
             onMouseMove={revealControls}
             className={
               isFullscreen
-                ? 'fixed inset-0 z-50 flex h-dvh w-screen flex-col overflow-hidden bg-[#0A0C10] p-3 pt-safe pb-safe sm:p-5 [@media(orientation:landscape)_and_(max-height:520px)]:p-0'
-                : 'relative aspect-video w-full overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl'
+                ? 'fixed inset-0 z-50 flex h-dvh w-screen flex-col overflow-hidden bg-black pt-safe pb-safe'
+                : 'relative w-full overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl'
             }
           >
-            {/* CENTERED 16:9 VIDEO STAGE */}
-            <div
-              className={
-                isFullscreen
-                  ? 'relative flex min-h-0 w-full flex-1 items-center justify-center [container-type:size]'
-                  : 'relative h-full w-full'
-              }
+            <UniversalYouTubePlayer
+              ref={playerRef}
+              videoId={session.video.youtubeVideoId}
+              title={session.video.title}
+              isPlaying={session.isPlaying && !session.isPauseOverlayOpen}
+              isFullscreen={isFullscreen}
+              volume={volume}
+              isMuted={isMuted}
+              isScrubbing={isScrubbing}
+              onReadyChange={setYtReady}
+              onTimeUpdate={handleTimeUpdate}
+              onStateChange={handlePlayerStateChange}
+              onEnded={handleVideoEnded}
             >
-              <div
-                ref={videoStageBoxRef}
-                className={
-                  isFullscreen
-                    ? 'relative mx-auto aspect-video max-h-full w-[min(100cqw,calc(100cqh*16/9),64rem)] max-w-5xl overflow-hidden rounded-2xl bg-black shadow-2xl ring-1 ring-white/10 [@media(orientation:landscape)_and_(max-height:520px)]:rounded-none [@media(orientation:landscape)_and_(max-height:520px)]:ring-0'
-                    : 'relative h-full w-full overflow-hidden bg-black'
-                }
-              >
-                {/* Official YT.Player API Mount (or fallback official embed iframe) */}
-                {ytApiFailed ? (
-                  <iframe
-                    key={session.video.youtubeVideoId}
-                    src={fallbackEmbedUrl}
-                    title={session.video.title}
-                    width="100%"
-                    height="100%"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                    referrerPolicy="strict-origin-when-cross-origin"
-                    className="absolute inset-0 h-full w-full border-0"
-                  />
-                ) : (
-                  <div
-                    ref={playerMountRef}
-                    className="somatra-yt-stage relative h-full w-full [&_div]:h-full [&_div]:w-full [&_iframe]:absolute! [&_iframe]:inset-0! [&_iframe]:h-full! [&_iframe]:w-full! [&_iframe]:border-0!"
-                  />
-                )}
+              {/* Transparent Tap Layer over video: tap toggles controls & resets 2.5s inactivity timer */}
+              {!session.isPauseOverlayOpen && (
+                <div
+                  onClick={() => {
+                    if (rpePickerOpen) {
+                      setRpePickerOpen(false);
+                      return;
+                    }
+                    if (!session.isPlaying) {
+                      revealControls();
+                      return;
+                    }
+                    if (controlsVisible) {
+                      hideControls();
+                    } else {
+                      revealControls();
+                    }
+                  }}
+                  onDoubleClick={toggleFullscreen}
+                  aria-label="Toggle playback controls"
+                  className="absolute inset-0 z-10 cursor-pointer bg-transparent"
+                />
+              )}
 
-                {/* Transparent Tap Layer over video: tap toggles controls & resets 3s inactivity timer */}
-                {!session.isPauseOverlayOpen && (
-                  <div
-                    onClick={() => {
-                      if (!session.isPlaying) {
-                        revealControls();
-                        return;
-                      }
-                      if (controlsVisible) {
-                        hideControls();
-                      } else {
-                        revealControls();
-                      }
-                    }}
-                    onDoubleClick={toggleFullscreen}
-                    aria-label="Toggle playback controls"
-                    className="absolute inset-0 z-10 cursor-pointer bg-transparent"
-                  />
-                )}
-
-                {/* BIOMETRIC HUD PILLS ANCHORED DIRECTLY ONTO THE 16:9 VIDEO */}
-                {!session.isPauseOverlayOpen && (
-                  <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2">
-                    {/* Top-Left Compact Glass Pill: Timer + Effort/RPE */}
-                    <div className="flex max-w-[60%] flex-col gap-0.5 rounded-xl border border-white/10 bg-[#0A0C10]/65 px-3 py-1.5 backdrop-blur-md">
+              {/* BIOMETRIC HUD PILLS ANCHORED DIRECTLY ONTO THE VIDEO LAYER (pointer-events-none wrapper) */}
+              {!session.isPauseOverlayOpen && (
+                <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2">
+                    {/* Top-Left Compact Glass Pill: Timer + Tappable Effort/RPE */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setRpePickerOpen((open) => !open);
+                      }}
+                      aria-label={`Adjust Effort and RPE (currently ${session.effortLevel}, RPE ${session.selectedRpe})`}
+                      className="pointer-events-auto flex max-w-[60%] flex-col gap-0.5 rounded-xl border border-white/12 bg-[#0A0C10]/70 px-3 py-1.5 text-left backdrop-blur-md transition hover:border-white/25 hover:bg-[#0A0C10]/85 active:scale-[0.98]"
+                    >
                       <div className="flex items-center gap-1.5 font-mono-telemetry">
                         <Timer
                           className={`${isTvMode ? 'h-4 w-4 sm:h-5 sm:w-5' : 'h-3.5 w-3.5'} shrink-0 text-[#EF233C]`}
@@ -816,8 +686,11 @@ export const Screen09ActivePlayer: React.FC = () => {
                           {session.effortLevel}
                         </span>
                         <span className="text-white/40">·</span>
-                        <span className="shrink-0 font-mono-telemetry font-bold text-white/75">
+                        <span className="shrink-0 font-mono-telemetry font-bold text-white/80">
                           RPE {session.selectedRpe}
+                        </span>
+                        <span className="ml-0.5 rounded bg-white/10 px-1 py-0.5 text-[8px] font-extrabold uppercase tracking-wider text-white/70">
+                          Edit
                         </span>
                       </div>
 
@@ -836,7 +709,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                           </motion.div>
                         )}
                       </AnimatePresence>
-                    </div>
+                    </button>
 
                     {/* Top-Right Compact Glass Pill: Live BPM + Calories */}
                     <div className="flex shrink-0 flex-col items-end gap-0.5 rounded-xl border border-white/10 bg-[#0A0C10]/65 px-3 py-1.5 text-right backdrop-blur-md">
@@ -876,10 +749,9 @@ export const Screen09ActivePlayer: React.FC = () => {
                         )}
                       </div>
                     </div>
-                  </div>
-                )}
-              </div>
-            </div>
+                </div>
+              )}
+            </UniversalYouTubePlayer>
 
             {/* AUTO-HIDING FLOATING BOTTOM PLAYBACK DOCK (Fades after 3s of playback; stays visible when paused) */}
             {!session.isPauseOverlayOpen && (
@@ -1025,8 +897,14 @@ export const Screen09ActivePlayer: React.FC = () => {
                       <TactileButton
                         type="button"
                         onClick={() => {
+                          const willResume = !session.isPlaying;
                           toggleWorkoutPlay();
-                          revealControls();
+                          if (willResume) {
+                            scheduleAutoHide(PLAY_AUTO_HIDE_MS);
+                          } else {
+                            clearFadeTimer();
+                            setControlsVisible(true);
+                          }
                         }}
                         aria-label={session.isPlaying ? 'Pause workout' : 'Play workout'}
                         className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EF233C] text-white shadow-lg shadow-[#EF233C]/35 transition hover:bg-[#EF233C]/90 [@media(orientation:landscape)_and_(max-height:520px)]:h-10 [@media(orientation:landscape)_and_(max-height:520px)]:w-10"
@@ -1098,6 +976,100 @@ export const Screen09ActivePlayer: React.FC = () => {
               </div>
             )}
 
+            {/* COMPACT IN-PLAYER 1-10 RPE SELECTOR OVERLAY (works in both Fullscreen & Inline) */}
+            <AnimatePresence>
+              {rpePickerOpen && !session.isPauseOverlayOpen && (
+                <motion.div
+                  initial={{ opacity: 0, y: -8, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -8, scale: 0.97 }}
+                  transition={{ duration: 0.16, ease: 'easeOut' }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute inset-x-3 top-16 z-40 mx-auto max-w-sm rounded-2xl border border-white/15 bg-[#0D111A]/95 p-3.5 shadow-2xl backdrop-blur-xl sm:left-3 sm:right-auto sm:mx-0"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Gauge className="h-4 w-4 shrink-0" style={{ color: effortMeta.color }} />
+                      <span className="text-xs font-extrabold text-white">
+                        Effort · {session.effortLevel} (RPE {session.selectedRpe})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setRpePickerOpen(false)}
+                      aria-label="Close RPE selector"
+                      className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/8 text-slate-300 hover:bg-white/15 hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Quick Presets: Easy 3, Moderate 5, Hard 8, Max 10 */}
+                  <div className="mt-2.5 grid grid-cols-4 gap-1.5">
+                    {EFFORT_LEVEL_LIST.map((item) => {
+                      const active = session.selectedRpe === item.rpe;
+                      return (
+                        <button
+                          key={item.level}
+                          type="button"
+                          onClick={() => {
+                            setWorkoutRpe(item.rpe);
+                            setRpePickerOpen(false);
+                          }}
+                          className={`flex min-h-[36px] flex-col items-center justify-center rounded-xl px-1.5 py-1 text-[10px] font-extrabold transition ${
+                            active ? '' : 'bg-white/6 text-slate-300 hover:bg-white/12'
+                          }`}
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: item.bg,
+                                  color: item.color,
+                                  boxShadow: `inset 0 0 0 1px ${item.ring}`,
+                                }
+                              : undefined
+                          }
+                        >
+                          <span>{item.level}</span>
+                          <span className="font-mono-telemetry text-[9px] opacity-80">{item.rpe}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Fine 1-10 RPE Grid */}
+                  <div className="mt-2 grid grid-cols-5 gap-1">
+                    {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((val) => {
+                      const active = session.selectedRpe === val;
+                      return (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() => {
+                            setWorkoutRpe(val);
+                            setRpePickerOpen(false);
+                          }}
+                          className={`min-h-[34px] rounded-lg font-mono-telemetry text-xs font-extrabold transition ${
+                            active
+                              ? 'grad-activity text-[#07090E]'
+                              : 'bg-white/[0.06] text-slate-300 hover:bg-white/14 hover:text-white'
+                          }`}
+                        >
+                          {val}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                    <span className="truncate">{RPE_DESCRIPTIONS[session.selectedRpe]}</span>
+                    <span className="shrink-0 font-mono-telemetry font-bold text-[#00F5A0]">
+                      Load {computeTrainingLoad(timeMetrics.elapsedSec, session.selectedRpe)} AU
+                    </span>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
             {/* SCREEN 10: Pause / Rest & Quick-Swap Frosted Glass Overlay */}
             <AnimatePresence>
               {session.isPauseOverlayOpen && (
@@ -1151,11 +1123,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                       onClick={() => {
                         restartActiveWorkout();
                         handleSeekTo(0);
-                        try {
-                          ytPlayerRef.current?.playVideo();
-                        } catch {
-                          // ignore
-                        }
+                        playerRef.current?.play();
                       }}
                       className="flex min-h-[48px] items-center justify-center gap-2 rounded-2xl bg-white/10 py-4 text-sm font-bold text-white ring-1 ring-white/15 hover:bg-white/16"
                     >
@@ -1727,13 +1695,49 @@ export const Screen11PostWorkoutSummary: React.FC = () => {
 
         <div className="flex flex-col justify-between rounded-2xl somatra-card p-5">
           <div>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-white">Perceived Effort (RPE 1–10)</h3>
-              <span className="rounded-full bg-[#00F5A0]/15 px-3 py-0.5 font-mono-telemetry text-sm font-extrabold text-[#00F5A0]">
-                RPE {rpe}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="rounded-full bg-white/8 px-2.5 py-0.5 font-mono-telemetry text-[11px] font-bold text-slate-200">
+                  Load {computeTrainingLoad(summary.durationSec, rpe)} AU
+                </span>
+                <span className="rounded-full bg-[#00F5A0]/15 px-3 py-0.5 font-mono-telemetry text-sm font-extrabold text-[#00F5A0]">
+                  RPE {rpe}
+                </span>
+              </div>
             </div>
             <p className="mt-1 text-xs text-slate-400">{RPE_DESCRIPTIONS[rpe]}</p>
+
+            {/* Quick Presets: Easy 3, Moderate 5, Hard 8, Max 10 */}
+            <div className="mt-3 grid grid-cols-4 gap-1.5">
+              {EFFORT_LEVEL_LIST.map((item) => {
+                const active = rpe === item.rpe;
+                return (
+                  <button
+                    key={item.level}
+                    type="button"
+                    onClick={() => {
+                      setRpe(item.rpe);
+                      updateLastCompletedRpe(item.rpe);
+                    }}
+                    className={`min-h-[38px] rounded-xl px-2 py-1.5 text-[11px] font-extrabold transition ${
+                      active ? '' : 'bg-white/[0.05] text-slate-300 hover:bg-white/12'
+                    }`}
+                    style={
+                      active
+                        ? {
+                            backgroundColor: item.bg,
+                            color: item.color,
+                            boxShadow: `inset 0 0 0 1px ${item.ring}`,
+                          }
+                        : undefined
+                    }
+                  >
+                    {item.level} {item.rpe}
+                  </button>
+                );
+              })}
+            </div>
 
             <div className="mt-3 grid grid-cols-5 gap-1.5">
               {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((val) => (

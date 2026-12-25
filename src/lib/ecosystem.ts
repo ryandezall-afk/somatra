@@ -50,6 +50,21 @@ const fallbackMemory = new Map<string, string>();
 let cachedAccessToken: string | null = null;
 let unsubscribeAuthListener: (() => void) | null = null;
 const serverModeListeners = new Set<(config: CustomSupabaseConfig) => void>();
+let productionCloudLockOverrideForTests: boolean | null = null;
+
+/**
+ * In Vite production builds (`!import.meta.env.DEV`), Somatra v1 locks strictly
+ * to the official cloud Supabase instance and ignores any custom server config
+ * stored in localStorage. In Vite dev (`import.meta.env.DEV === true`) and Node
+ * unit tests (`import.meta.env === undefined`), custom server support remains
+ * intact so it can be tested and re-enabled in v2.
+ */
+export function isProductionCloudLocked(): boolean {
+  if (productionCloudLockOverrideForTests !== null) {
+    return productionCloudLockOverrideForTests;
+  }
+  return Boolean(import.meta.env && !import.meta.env.DEV);
+}
 
 function readRawStorage(key: string): string | null {
   try {
@@ -91,6 +106,13 @@ export const somatraPersistentStorage: EcosystemStorageAdapter = {
 };
 
 export function getCustomSupabaseConfig(): CustomSupabaseConfig {
+  if (isProductionCloudLocked()) {
+    return {
+      useCustomServer: false,
+      customSupabaseUrl: '',
+      customSupabaseAnonKey: '',
+    };
+  }
   const raw = readRawStorage(CUSTOM_SUPABASE_STORAGE_KEY);
   if (raw) {
     try {
@@ -116,6 +138,9 @@ export function getCustomSupabaseConfig(): CustomSupabaseConfig {
 }
 
 export function isSelfHostedCustomServerActive(): boolean {
+  if (isProductionCloudLocked()) {
+    return false;
+  }
   const cfg = getCustomSupabaseConfig();
   return Boolean(cfg.useCustomServer && cfg.customSupabaseUrl && cfg.customSupabaseAnonKey);
 }
@@ -159,13 +184,15 @@ export function resolveActiveSupabaseCredentials(): {
   supabaseAnonKey: string;
   mode: 'custom' | 'official' | 'unconfigured';
 } {
-  const custom = getCustomSupabaseConfig();
-  if (custom.useCustomServer && custom.customSupabaseUrl && custom.customSupabaseAnonKey) {
-    return {
-      supabaseUrl: custom.customSupabaseUrl.replace(/\/+$/, ''),
-      supabaseAnonKey: custom.customSupabaseAnonKey,
-      mode: 'custom',
-    };
+  if (!isProductionCloudLocked()) {
+    const custom = getCustomSupabaseConfig();
+    if (custom.useCustomServer && custom.customSupabaseUrl && custom.customSupabaseAnonKey) {
+      return {
+        supabaseUrl: custom.customSupabaseUrl.replace(/\/+$/, ''),
+        supabaseAnonKey: custom.customSupabaseAnonKey,
+        mode: 'custom',
+      };
+    }
   }
   const supabaseUrl = readViteEnv('VITE_SUPABASE_URL');
   const supabaseAnonKey = readViteEnv('VITE_SUPABASE_ANON_KEY');
@@ -242,6 +269,16 @@ export function subscribeCustomServerChanges(
  * `@pos/ecosystem-core` so sessions never leak across Supabase tenants.
  */
 export async function applyCustomSupabaseConfig(config: CustomSupabaseConfig): Promise<void> {
+  if (isProductionCloudLocked()) {
+    ensureEcosystemInitialized(true);
+    attachTokenSubscription();
+    const locked = getCustomSupabaseConfig();
+    for (const listener of serverModeListeners) {
+      listener(locked);
+    }
+    return;
+  }
+
   try {
     await signOut();
   } catch {
@@ -271,11 +308,16 @@ export function getCachedEcosystemAccessToken(): string | null {
   return cachedAccessToken;
 }
 
+export function _setProductionCloudLockForTests(locked: boolean | null): void {
+  productionCloudLockOverrideForTests = locked;
+}
+
 export function _resetSomatraEcosystemForTests(): void {
   if (unsubscribeAuthListener) {
     unsubscribeAuthListener();
     unsubscribeAuthListener = null;
   }
+  productionCloudLockOverrideForTests = null;
   cachedAccessToken = null;
   fallbackMemory.clear();
   resetEcosystemClientForTests();

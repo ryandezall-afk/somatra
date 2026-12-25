@@ -35,7 +35,7 @@ import {
   WEARABLE_PROVIDER_ORDER,
   WEARABLE_PROVIDERS_CATALOG,
 } from '../services/wearableAdapter';
-import type { FitnessGoalId, WearableCategory } from '../types/somatra';
+import type { FitnessGoalId, WearableCategory, WearableProviderId } from '../types/somatra';
 import {
   GlowingRing,
   SOMATRA_SPRING,
@@ -75,7 +75,9 @@ export const Screen01Welcome: React.FC = () => {
 
     if (!configured) {
       setError(
-        'Supabase is not configured in .env.local yet. Tap "Use Custom Server" below or launch Interactive Demo Mode to explore all 24 screens now.'
+        import.meta.env.DEV
+          ? 'Supabase is not configured in .env.local yet. Tap "Use Custom Server" below or launch Interactive Demo Mode to explore all 24 screens now.'
+          : 'Cloud sync is temporarily unavailable. Launch Interactive Demo Mode to explore Somatra now.'
       );
       return;
     }
@@ -288,15 +290,21 @@ export const Screen01Welcome: React.FC = () => {
         )}
 
         {/* Subtle Secondary Text Links */}
-        <div className="mt-4 flex items-center justify-between border-t border-[#1E2430] pt-3.5 text-xs">
-          <button
-            type="button"
-            onClick={() => setCustomServerSheetOpen(true)}
-            className="inline-flex items-center gap-1.5 text-slate-400 transition hover:text-white"
-          >
-            <Server className="h-3.5 w-3.5" />
-            <span>{isSelfHosted ? 'Custom Server Active' : 'Use Custom Server'}</span>
-          </button>
+        <div
+          className={`mt-4 flex items-center border-t border-[#1E2430] pt-3.5 text-xs ${
+            import.meta.env.DEV ? 'justify-between' : 'justify-center'
+          }`}
+        >
+          {import.meta.env.DEV && (
+            <button
+              type="button"
+              onClick={() => setCustomServerSheetOpen(true)}
+              className="inline-flex items-center gap-1.5 text-slate-400 transition hover:text-white"
+            >
+              <Server className="h-3.5 w-3.5" />
+              <span>{isSelfHosted ? 'Custom Server Active' : 'Use Custom Server'}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -307,7 +315,7 @@ export const Screen01Welcome: React.FC = () => {
           </button>
         </div>
 
-        {isSelfHosted && (
+        {import.meta.env.DEV && isSelfHosted && (
           <p className="mt-2 truncate text-center font-mono-telemetry text-[10px] text-slate-500">
             {customServerConfig.customSupabaseUrl}
           </p>
@@ -360,12 +368,16 @@ const OnboardingStickyFooter: React.FC<{
   primaryLabel: string;
   onPrimary: () => void;
   primaryVariant?: 'white' | 'crimson';
+  primaryDisabled?: boolean;
+  showPrimaryArrow?: boolean;
 }> = ({
   maxWidthClass = 'max-w-2xl',
   onBack,
   primaryLabel,
   onPrimary,
   primaryVariant = 'white',
+  primaryDisabled = false,
+  showPrimaryArrow = true,
 }) => (
   <div
     className="fixed bottom-0 left-0 right-0 z-30 border-t border-white/10 bg-[#0A0C10]/90 backdrop-blur-xl"
@@ -384,14 +396,17 @@ const OnboardingStickyFooter: React.FC<{
       <TactileButton
         type="button"
         onClick={onPrimary}
+        disabled={primaryDisabled}
         className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-2xl px-6 py-3 text-sm font-bold transition sm:flex-initial ${
-          primaryVariant === 'crimson'
-            ? 'bg-[#EF233C] text-white shadow-lg shadow-[#EF233C]/25 hover:bg-[#DC1D34]'
-            : 'bg-white text-[#0A0C10] hover:bg-slate-200'
+          primaryDisabled
+            ? 'cursor-not-allowed border border-white/10 bg-white/[0.08] text-slate-400 opacity-60'
+            : primaryVariant === 'crimson'
+              ? 'bg-[#EF233C] text-white shadow-lg shadow-[#EF233C]/25 hover:bg-[#DC1D34]'
+              : 'bg-white text-[#0A0C10] hover:bg-slate-200'
         }`}
       >
         <span>{primaryLabel}</span>
-        <ArrowRight className="h-4 w-4 shrink-0" />
+        {showPrimaryArrow && <ArrowRight className="h-4 w-4 shrink-0" />}
       </TactileButton>
     </div>
   </div>
@@ -516,6 +531,7 @@ export const Screen02Goals: React.FC = () => {
         primaryLabel="Continue"
         onPrimary={() => navigateTo('03_pairing')}
         primaryVariant="white"
+        primaryDisabled={selectedGoals.length === 0}
       />
     </div>
   );
@@ -541,13 +557,12 @@ const getWearableCategoryIcon = (category: WearableCategory) => {
 
 export const Screen03Pairing: React.FC = () => {
   const {
-    activeWearableId,
-    setActiveWearableId,
     connectWearable,
     disconnectWearable,
     navigateTo,
   } = useSomatra();
 
+  const [selectedWearableId, setSelectedWearableId] = useState<WearableProviderId | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<WearableFilterCategory>('all');
 
@@ -572,7 +587,9 @@ export const Screen03Pairing: React.FC = () => {
     });
   }, [searchQuery, selectedCategory]);
 
-  const activeDevice = WEARABLE_PROVIDERS_CATALOG[activeWearableId];
+  const selectedDevice = selectedWearableId
+    ? WEARABLE_PROVIDERS_CATALOG[selectedWearableId]
+    : null;
 
   return (
     <div className="mx-auto max-w-3xl bg-[#0A0C10] space-y-5 pt-5 pb-28 sm:pt-8">
@@ -676,7 +693,7 @@ export const Screen03Pairing: React.FC = () => {
       ) : (
         <div className="grid gap-3.5 sm:grid-cols-2">
           {filteredDevices.map((device) => {
-            const selected = activeWearableId === device.id;
+            const selected = selectedWearableId === device.id;
             const counts = countUnlockedCapabilities(device.id);
             const DeviceIcon = getWearableCategoryIcon(device.category);
 
@@ -684,7 +701,9 @@ export const Screen03Pairing: React.FC = () => {
               <TactileButton
                 key={device.id}
                 type="button"
-                onClick={() => setActiveWearableId(device.id)}
+                onClick={() =>
+                  setSelectedWearableId((prev) => (prev === device.id ? null : device.id))
+                }
                 className={`flex h-full w-full flex-col justify-between rounded-2xl border p-4 text-left transition ${
                   selected
                     ? 'border-[#EF233C]/70 bg-[#11141B] ring-1 ring-[#EF233C]/30 shadow-lg shadow-[#EF233C]/10'
@@ -748,12 +767,15 @@ export const Screen03Pairing: React.FC = () => {
       <OnboardingStickyFooter
         maxWidthClass="max-w-3xl"
         onBack={() => navigateTo('02_goals')}
-        primaryLabel={`Pair ${activeDevice.shortName}`}
+        primaryLabel={selectedDevice ? `Pair ${selectedDevice.shortName}` : 'Select a wearable'}
         onPrimary={() => {
-          connectWearable(activeWearableId);
+          if (!selectedWearableId) return;
+          connectWearable(selectedWearableId);
           navigateTo('04_baseline');
         }}
         primaryVariant="white"
+        primaryDisabled={!selectedDevice}
+        showPrimaryArrow={Boolean(selectedDevice)}
       />
     </div>
   );
@@ -763,14 +785,14 @@ export const Screen03Pairing: React.FC = () => {
  * SCREEN 04: Baseline & Permissions (Calibration + Privacy/Wellness Badges)
  */
 export const Screen04Baseline: React.FC = () => {
-  const { activeWearableId, completeOnboarding, navigateTo } = useSomatra();
-  const [restingHrBaseline, setRestingHrBaseline] = useState(50);
-  const [sleepGoalHours, setSleepGoalHours] = useState(7.75);
+  const { activeWearableId, isWearableConnected, completeOnboarding, navigateTo } = useSomatra();
+  const [sleepGoalHours, setSleepGoalHours] = useState(8);
   const [readNotifications, setReadNotifications] = useState(true);
-  const meta = WEARABLE_PROVIDERS_CATALOG[activeWearableId];
+  const meta = isWearableConnected ? WEARABLE_PROVIDERS_CATALOG[activeWearableId] : null;
 
-  const hrProgressPct = ((restingHrBaseline - 40) / (80 - 40)) * 100;
   const sleepProgressPct = ((sleepGoalHours - 6) / (9.5 - 6)) * 100;
+  const formattedSleepGoal =
+    sleepGoalHours % 0.5 === 0 ? sleepGoalHours.toFixed(1) : sleepGoalHours.toFixed(2);
 
   return (
     <div className="mx-auto max-w-2xl bg-[#0A0C10] space-y-6 pt-5 pb-28 sm:pt-8">
@@ -781,50 +803,74 @@ export const Screen04Baseline: React.FC = () => {
             Baseline &amp; Telemetry Permissions
           </h1>
           <p className="mt-1.5 text-sm leading-relaxed text-slate-400">
-            Calibrating physiological baselines for{' '}
-            <span className="font-semibold text-white">{meta.name}</span>.
+            {meta ? (
+              <>
+                Preparing automatic baseline calibration for{' '}
+                <span className="font-semibold text-white">{meta.name}</span>.
+              </>
+            ) : (
+              'Set your personal sleep target and preferences. You can pair a wearable anytime in Settings.'
+            )}
           </p>
         </div>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="flex flex-col items-center justify-center rounded-2xl border border-white/10 bg-[#11141B] p-5 text-center">
-          <GlowingRing
-            value={100}
-            size={126}
-            strokeWidth={10}
-            domain="crimson"
-            label="Calibrated"
-          />
-          <p className="mt-3 text-sm font-bold text-white">{meta.name} Ready</p>
-          <p className="mt-0.5 text-xs text-slate-400">{meta.connectedViaLabel}</p>
+          <div
+            className={`flex h-16 w-16 items-center justify-center rounded-full border ${
+              meta
+                ? 'border-[#EF233C]/40 bg-[#EF233C]/12 text-[#EF233C]'
+                : 'border-white/15 bg-white/[0.05] text-slate-300'
+            }`}
+          >
+            {meta ? <Activity className="h-7 w-7" /> : <Watch className="h-7 w-7" />}
+          </div>
+          <span
+            className={`mt-3.5 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+              meta
+                ? 'border-[#EF233C]/35 bg-[#EF233C]/12 text-[#FF6B7B]'
+                : 'border-white/10 bg-white/[0.05] text-slate-300'
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${meta ? 'bg-[#EF233C]' : 'bg-slate-400'}`}
+            />
+            {meta ? 'Ready to Sync · Auto-Calibrating' : 'No Wearable Paired'}
+          </span>
+          <p className="mt-2.5 text-sm font-bold text-white">
+            {meta ? meta.name : 'Manual Tracking Ready'}
+          </p>
+          <p className="mt-1 max-w-[240px] text-xs leading-relaxed text-slate-400">
+            {meta
+              ? 'Learns your RHR & HRV baseline over your first 3–5 nights.'
+              : 'Log workouts and sleep right away. Connect a wearable anytime for automatic baselines.'}
+          </p>
+          {meta && (
+            <p className="mt-2 text-[11px] font-medium text-slate-500">
+              {meta.connectedViaLabel}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-col justify-between space-y-4 rounded-2xl border border-white/10 bg-[#11141B] p-5">
-          <div>
-            <div className="mb-1 flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-300">Resting HR Baseline</span>
-              <span className="font-mono-telemetry font-bold text-[#EF233C]">
-                {restingHrBaseline} BPM
-              </span>
+          <div className="flex items-start gap-3 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3.5 py-3">
+            <HeartPulse className="mt-0.5 h-4 w-4 shrink-0 text-[#EF233C]" />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-white">Resting HR &amp; HRV Baselines</p>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
+                {meta
+                  ? 'Auto-calibrates from synced Health history or over your first 3–5 days of wear.'
+                  : 'Auto-calibrates once you pair a wearable—using synced Health history or your first 3–5 days of wear.'}
+              </p>
             </div>
-            <input
-              type="range"
-              aria-label="Resting HR Baseline"
-              min={40}
-              max={80}
-              value={restingHrBaseline}
-              onChange={(e) => setRestingHrBaseline(Number(e.target.value))}
-              style={{ '--range-progress': `${hrProgressPct}%` } as React.CSSProperties}
-              className="somatra-range-crimson w-full"
-            />
           </div>
 
           <div>
             <div className="mb-1 flex items-center justify-between text-xs">
               <span className="font-semibold text-slate-300">Nightly Sleep Target</span>
               <span className="font-mono-telemetry font-bold text-white">
-                {sleepGoalHours.toFixed(2)} hrs
+                {formattedSleepGoal} hrs
               </span>
             </div>
             <input

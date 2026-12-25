@@ -403,12 +403,13 @@ function buildSleepSessionsFromSamples(
     );
 
     // Filter overnight vitals within [earliestStartMs, latestEndMs]
-    const nightHr = hrSamples
+    const nightHrSamples = hrSamples
       .filter((h) => {
         const t = Date.parse(h.startDate);
         return t >= earliestStartMs && t <= latestEndMs && h.value > 25 && h.value < 220;
       })
-      .map((h) => h.value);
+      .map((h) => ({ value: h.value, timestampMs: Date.parse(h.startDate) }));
+    const nightHr = nightHrSamples.map((h) => h.value);
 
     const nightSpo2 = spo2Samples
       .filter((o) => {
@@ -433,6 +434,17 @@ function buildSleepSessionsFromSamples(
 
     const avgHr = nightHr.length > 0 ? Math.round(averageOf(nightHr)) : 0;
     const lowestHr = nightHr.length > 0 ? Math.round(Math.min(...nightHr)) : avgHr;
+    // Compute actual HR nadir minute offset from real timestamped HR samples (0 if unavailable)
+    let hrDipMinuteOffset = 0;
+    if (nightHrSamples.length >= 2) {
+      let minSample = nightHrSamples[0];
+      for (const sample of nightHrSamples) {
+        if (sample.value < minSample.value) {
+          minSample = sample;
+        }
+      }
+      hrDipMinuteOffset = Math.max(0, Math.round((minSample.timestampMs - earliestStartMs) / 60000));
+    }
     const avgSpo2 = nightSpo2.length > 0 ? Number(averageOf(nightSpo2).toFixed(1)) : 0;
     const avgHrvMs = nightHrv.length > 0 ? Math.round(averageOf(nightHrv)) : undefined;
     const respiratoryRate = nightResp.length > 0 ? Number(averageOf(nightResp).toFixed(1)) : undefined;
@@ -453,7 +465,7 @@ function buildSleepSessionsFromSamples(
       efficiencyPct,
       avgHr,
       lowestHr,
-      hrDipMinuteOffset: Math.round(totalDurationMin * 0.35),
+      hrDipMinuteOffset,
       avgSpo2,
       avgHrvMs,
       respiratoryRate,

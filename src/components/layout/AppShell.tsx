@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Activity,
@@ -6,10 +6,10 @@ import {
   Heart,
   Home,
   Layers,
+  LogIn,
   Server,
   Sparkles,
   User,
-  Watch,
 } from 'lucide-react';
 import { isSelfHostedCustomServerActive } from '../../lib/ecosystem';
 import {
@@ -17,10 +17,14 @@ import {
   SCREEN_ORDER,
   useSomatra,
 } from '../../state/SomatraContext';
-import { WEARABLE_PROVIDERS_CATALOG } from '../../services/wearableAdapter';
+import { getInitials } from '../../services/gamificationService';
 import type { PrimaryTabId } from '../../types/somatra';
 import { SomatraLogo } from '../SomatraLogo';
 import { GlassBottomSheet, SOMATRA_SPRING, TactileButton } from '../motion/MotionPrimitives';
+
+const HEADER_HIDE_THRESHOLD_PX = 24;
+const HEADER_TOP_REVEAL_PX = 10;
+const HEADER_SCROLL_DELTA_GUARD_PX = 8;
 
 const BOTTOM_TABS: Array<{
   id: PrimaryTabId;
@@ -44,16 +48,20 @@ export const AppShell: React.FC<{
     activePrimaryTab,
     selectPrimaryTab,
     navigateTo,
-    activeWearableId,
-    hasTelemetry,
+    session,
+    accountEmail,
+    gamificationProfile,
     activeWorkout,
     setCustomServerSheetOpen,
     isDevMode,
   } = useSomatra();
 
   const [flowSwitcherOpen, setFlowSwitcherOpen] = useState(false);
+  const [isHeaderHidden, setIsHeaderHidden] = useState(false);
+  const [avatarLoadError, setAvatarLoadError] = useState(false);
+  const lastScrollYRef = useRef(0);
+
   const screenMeta = SCREEN_METADATA[currentScreen];
-  const wearable = WEARABLE_PROVIDERS_CATALOG[activeWearableId];
   const isSelfHosted = isSelfHostedCustomServerActive();
   const isWelcome = currentScreen === '01_welcome';
   const isOnboardingStep =
@@ -62,6 +70,86 @@ export const AppShell: React.FC<{
     currentScreen.startsWith('04_');
   const isOnboarding = isWelcome || isOnboardingStep;
   const showHeader = !isWelcome && (!isOnboardingStep || isDevMode);
+
+  const userMetadata = session?.user?.user_metadata as
+    | { avatar_url?: string; picture?: string; full_name?: string; name?: string }
+    | undefined;
+  const accountAvatarUrl = userMetadata?.avatar_url || userMetadata?.picture || null;
+  const accountDisplayName =
+    gamificationProfile.username ||
+    userMetadata?.full_name ||
+    userMetadata?.name ||
+    accountEmail?.split('@')[0] ||
+    'Athlete';
+  const accountInitials = getInitials(accountDisplayName);
+
+  useEffect(() => {
+    setAvatarLoadError(false);
+  }, [accountAvatarUrl]);
+
+  useEffect(() => {
+    setIsHeaderHidden(false);
+    lastScrollYRef.current = 0;
+  }, [currentScreen, activePrimaryTab, showHeader]);
+
+  useEffect(() => {
+    if (!showHeader || typeof window === 'undefined') return;
+
+    const mainEl = mainRef?.current ?? null;
+    let rafId: number | null = null;
+
+    const getActiveScrollTop = () => {
+      const windowScrollY =
+        window.scrollY ||
+        document.documentElement.scrollTop ||
+        document.body.scrollTop ||
+        0;
+      const containerScrollTop = mainEl ? mainEl.scrollTop : 0;
+      return Math.max(0, windowScrollY, containerScrollTop);
+    };
+
+    lastScrollYRef.current = getActiveScrollTop();
+
+    const updateHeaderVisibility = () => {
+      rafId = null;
+      const currentY = getActiveScrollTop();
+
+      if (currentY <= HEADER_TOP_REVEAL_PX) {
+        setIsHeaderHidden(false);
+        lastScrollYRef.current = currentY;
+        return;
+      }
+
+      const delta = currentY - lastScrollYRef.current;
+      if (Math.abs(delta) < HEADER_SCROLL_DELTA_GUARD_PX) {
+        return;
+      }
+
+      if (delta > 0 && currentY > HEADER_HIDE_THRESHOLD_PX) {
+        setIsHeaderHidden(true);
+      } else if (delta < 0) {
+        setIsHeaderHidden(false);
+      }
+
+      lastScrollYRef.current = currentY;
+    };
+
+    const handleScroll = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(updateHeaderVisibility);
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    mainEl?.addEventListener('scroll', handleScroll, { passive: true });
+
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      mainEl?.removeEventListener('scroll', handleScroll);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [showHeader, mainRef]);
 
   const hasMiniPlayer = Boolean(
     activeWorkout && activeWorkout.isMinimized && currentScreen !== '09_player'
@@ -75,7 +163,11 @@ export const AppShell: React.FC<{
     >
       {/* Top Frosted Header (hidden during onboarding unless ?dev=1 is active) */}
       {showHeader && (
-        <header className="sticky top-0 z-30 border-b border-white/8 bg-[#0A0C10]/88 backdrop-blur-xl pt-safe">
+        <header
+          className={`sticky top-0 z-30 border-b border-white/8 bg-[#0A0C10]/88 backdrop-blur-xl pt-safe transition-transform duration-200 ease-out will-change-transform focus-within:translate-y-0 ${
+            isHeaderHidden ? '-translate-y-full' : 'translate-y-0'
+          }`}
+        >
           <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-safe py-2 sm:gap-3 sm:py-2.5">
             <div className="flex min-w-0 items-center gap-2">
               <button
@@ -100,8 +192,8 @@ export const AppShell: React.FC<{
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-              {/* Server Mode Pill (Developer Mode only) */}
-              {isDevMode && (
+              {/* Server Mode Pill (DEV + Developer Mode only) */}
+              {import.meta.env.DEV && isDevMode && (
                 <TactileButton
                   type="button"
                   onClick={() => setCustomServerSheetOpen(true)}
@@ -116,20 +208,38 @@ export const AppShell: React.FC<{
                 </TactileButton>
               )}
 
-              {/* Active Wearable Indicator */}
-              <TactileButton
-                type="button"
-                onClick={() => navigateTo(hasTelemetry ? '21_sleep_overview' : '20_settings_pro')}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-white/6 px-3 py-1.5 text-[11px] font-bold text-slate-200 ring-1 ring-white/10 hover:bg-white/12"
-              >
-                <Watch
-                  className="h-3.5 w-3.5 shrink-0"
-                  style={{ color: hasTelemetry ? wearable.accentHex : '#94A3B8' }}
-                />
-                <span className="max-w-[92px] truncate sm:max-w-none">
-                  {hasTelemetry ? wearable.shortName : 'Watch'}
-                </span>
-              </TactileButton>
+              {/* Auth-Aware Account Pill */}
+              {session ? (
+                <TactileButton
+                  type="button"
+                  onClick={() => selectPrimaryTab('profile')}
+                  aria-label={`Open profile for ${accountDisplayName}`}
+                  className="inline-flex min-h-[40px] max-w-[152px] items-center gap-2 rounded-full bg-white/8 py-1 pl-1.5 pr-3 text-xs font-bold text-slate-100 ring-1 ring-white/12 transition hover:bg-white/14 sm:max-w-[200px]"
+                >
+                  {accountAvatarUrl && !avatarLoadError ? (
+                    <img
+                      src={accountAvatarUrl}
+                      alt=""
+                      onError={() => setAvatarLoadError(true)}
+                      className="h-6 w-6 shrink-0 rounded-full object-cover ring-1 ring-white/15"
+                    />
+                  ) : (
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#EF233C] text-[10px] font-extrabold text-white shadow-sm shadow-[#EF233C]/30">
+                      {accountInitials}
+                    </span>
+                  )}
+                  <span className="truncate">{accountDisplayName}</span>
+                </TactileButton>
+              ) : (
+                <TactileButton
+                  type="button"
+                  onClick={() => navigateTo('01_welcome')}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-extrabold text-[#0A0C10] shadow-sm transition hover:bg-slate-200"
+                >
+                  <LogIn className="h-3.5 w-3.5 shrink-0" />
+                  <span>Sign in</span>
+                </TactileButton>
+              )}
 
               {/* 24-Screen Instant Flow Navigator Dock Button (Developer Mode only) */}
               {isDevMode && (

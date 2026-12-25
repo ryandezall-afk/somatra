@@ -4,7 +4,6 @@ import {
   Activity,
   AlertTriangle,
   Brain,
-  Calendar,
   ChevronRight,
   Clock,
   Droplets,
@@ -51,6 +50,7 @@ import {
 import { WearableCapabilitySwitcher } from '../components/shared/WearableCapabilityBar';
 import { WorkoutBreakdownSheet } from '../components/shared/WorkoutBreakdownSheet';
 import { LogSleepSheet } from '../components/shared/LogSleepSheet';
+import { SomatraCalendar } from '../components/shared/SomatraCalendar';
 import {
   computeCircadianConsistency,
   computeSleepDebt7d,
@@ -168,7 +168,8 @@ const MiniSleepDayRing: React.FC<{
   dayNumber: number;
   score: number | null;
   isSelected: boolean;
-}> = ({ dayNumber, score, isSelected }) => {
+  isToday?: boolean;
+}> = ({ dayNumber, score, isSelected, isToday = false }) => {
   const size = 34;
   const strokeWidth = 2.75;
   const radius = (size - strokeWidth * 2) / 2;
@@ -205,7 +206,13 @@ const MiniSleepDayRing: React.FC<{
       </svg>
       <span
         className={`absolute font-mono-telemetry text-[11px] font-extrabold leading-none ${
-          isSelected ? 'text-white' : hasScore ? 'text-slate-100' : 'text-slate-400'
+          isSelected
+            ? 'text-white'
+            : isToday
+              ? 'text-[#EF233C]'
+              : hasScore
+                ? 'text-slate-100'
+                : 'text-slate-400'
         }`}
       >
         {dayNumber}
@@ -435,12 +442,11 @@ const HealthSleepSection: React.FC<{
     isDemoMode,
     isWearableConnected,
     openProPaywall,
-    navigateTo,
+    session,
   } = useSomatra();
   const hasPro = useEntitlement('pro');
 
   const todayKey = useMemo(() => getLocalDateKey(), []);
-  const [calendarMode, setCalendarMode] = useState<'week' | 'month'>('week');
   const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey);
 
   // Combine latest wearable sleep telemetry into the session map (strictly keyed by its real sessionDate)
@@ -454,32 +460,6 @@ const HealthSleepSection: React.FC<{
     }
     return map;
   }, [hasTelemetry, wearableSleepSessions, sleepTelemetry]);
-
-  // Build 28-day Sleep Calendar ending today
-  const calendarDays = useMemo(() => {
-    const today = new Date();
-    return Array.from({ length: 28 }, (_, i) => {
-      const offsetFromToday = 27 - i;
-      const d = new Date(today);
-      d.setDate(today.getDate() - offsetFromToday);
-      const dateKey = getLocalDateKey(d);
-      const resolved = resolveNightSleep(
-        dateKey,
-        effectiveWearableMap,
-        manualSleepLogs,
-        hasTelemetry
-      );
-      return {
-        dateKey,
-        dayNumber: d.getDate(),
-        weekdayShort: d.toLocaleDateString('en-US', { weekday: 'short' }),
-        isToday: dateKey === todayKey,
-        resolved,
-      };
-    });
-  }, [effectiveWearableMap, manualSleepLogs, hasTelemetry, todayKey]);
-
-  const displayedDays = calendarMode === 'week' ? calendarDays.slice(-7) : calendarDays;
 
   const selectedNight = useMemo(
     () =>
@@ -510,7 +490,29 @@ const HealthSleepSection: React.FC<{
     [effectiveWearableMap, manualSleepLogs, hasTelemetry]
   );
 
-  const diagnostics = useMemo(() => deriveOvernightDiagnostics(selectedNight), [selectedNight]);
+  // Real wearable biometrics for the selected night (never fabricated; manual-only stays null -> '—')
+  const selectedVitalsForDate =
+    hasTelemetry && vitalsTelemetry && vitalsTelemetry.recordedDate === selectedDateKey
+      ? vitalsTelemetry
+      : null;
+
+  const wearableHistory = useMemo(
+    () => Object.values(effectiveWearableMap),
+    [effectiveWearableMap]
+  );
+
+  const diagnostics = useMemo(
+    () =>
+      deriveOvernightDiagnostics(selectedNight, {
+        goalMin: DEFAULT_SLEEP_GOAL_MIN,
+        sleepDebt,
+        circadian,
+        wearableHistory,
+        vitalsSnapshot: selectedVitalsForDate,
+        hasSensor,
+      }),
+    [selectedNight, sleepDebt, circadian, wearableHistory, selectedVitalsForDate, hasSensor]
+  );
 
   // Hypnogram SVG geometry (only populated when real wearable stages exist)
   const svgWidth = 560;
@@ -577,11 +579,6 @@ const HealthSleepSection: React.FC<{
   }, [hasWearableStages, selectedWearable]);
 
   // Real wearable biometrics for the selected night (never fabricated; manual-only stays null -> '—')
-  const selectedVitalsForDate =
-    hasTelemetry && vitalsTelemetry && vitalsTelemetry.recordedDate === selectedDateKey
-      ? vitalsTelemetry
-      : null;
-
   const overnightAvgHr =
     selectedWearable && hasSensor('continuousHr') && selectedWearable.avgHr > 0
       ? selectedWearable.avgHr
@@ -680,43 +677,22 @@ const HealthSleepSection: React.FC<{
           </div>
         </div>
 
-        {/* Tags (when tracked) or Inline Empty-State Prompts (when untracked) */}
-        {selectedNight ? (
-          selectedNight.tags.length > 0 && (
-            <div className="mt-3 flex flex-wrap justify-center gap-1.5">
-              {selectedNight.tags.map((tag) => (
-                <span
-                  key={tag}
-                  className="rounded-full border border-white/10 bg-[#0A0C10] px-2.5 py-0.5 text-[10px] font-bold text-slate-300"
-                >
-                  {tag}
-                </span>
-              ))}
-            </div>
-          )
-        ) : (
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-            <TactileButton
-              type="button"
-              onClick={() => setLogSheetOpen(true)}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-xs font-extrabold text-[#0A0C10]"
-            >
-              <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
-              Log Sleep
-            </TactileButton>
-            <TactileButton
-              type="button"
-              onClick={() => navigateTo('20_settings_pro')}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/12 bg-[#0A0C10] px-3.5 py-1.5 text-xs font-bold text-slate-200 hover:border-white/25 hover:text-white"
-            >
-              <Watch className="h-3.5 w-3.5 text-[#EF233C]" />
-              Connect Wearable
-            </TactileButton>
+        {/* Tags (when tracked) */}
+        {selectedNight && selectedNight.tags.length > 0 && (
+          <div className="mt-3.5 flex flex-wrap justify-center gap-1.5">
+            {selectedNight.tags.map((tag) => (
+              <span
+                key={tag}
+                className="rounded-full border border-white/10 bg-[#0A0C10] px-2.5 py-0.5 text-[10px] font-bold text-slate-300"
+              >
+                {tag}
+              </span>
+            ))}
           </div>
         )}
 
         {/* 3 Nightly Summary Stats */}
-        <div className="mt-4 grid grid-cols-3 gap-2.5 border-t border-white/8 pt-4">
+        <div className="mt-5 grid grid-cols-3 gap-2.5 border-t border-white/8 pt-4">
           <div className="rounded-xl bg-[#0A0C10]/80 p-3 text-center">
             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
               Time Asleep
@@ -955,78 +931,49 @@ const HealthSleepSection: React.FC<{
       {/* 4. Sleep Calendar (Week / Month) & Circadian Consistency */}
       <div className="grid gap-4 md:grid-cols-12">
         {/* Sleep Calendar with Per-Day Mini Sleep Rings */}
-        <div className="w-full max-w-full min-w-0 overflow-x-hidden rounded-2xl border border-white/10 bg-[#11141B] p-4 md:col-span-7">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2 text-sm font-bold text-white">
-              <Calendar className="h-4 w-4 shrink-0 text-[#EF233C]" />
-              <span className="truncate">Sleep Calendar</span>
-            </div>
-
-            <div className="flex shrink-0 items-center gap-2">
-              <div className="flex rounded-lg border border-white/10 bg-[#0A0C10] p-0.5 text-[11px] font-bold">
-                <button
-                  type="button"
-                  onClick={() => setCalendarMode('week')}
-                  className={`rounded-md px-2.5 py-1 transition ${
-                    calendarMode === 'week'
-                      ? 'bg-white text-[#0A0C10]'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Week
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCalendarMode('month')}
-                  className={`rounded-md px-2.5 py-1 transition ${
-                    calendarMode === 'month'
-                      ? 'bg-white text-[#0A0C10]'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Month
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="grid w-full grid-cols-7 gap-1 sm:gap-1.5">
-            {displayedDays.map((day) => {
-              const isSelected = day.dateKey === selectedDateKey;
-              const dayScore = day.resolved ? day.resolved.score : null;
-              return (
-                <TactileButton
-                  key={day.dateKey}
-                  type="button"
-                  onClick={() => setSelectedDateKey(day.dateKey)}
-                  aria-label={`${day.weekdayShort} ${day.dayNumber}, ${
-                    dayScore !== null ? `Sleep score ${dayScore}` : 'No sleep logged'
-                  }`}
-                  className={`flex min-w-0 flex-col items-center justify-center gap-1 rounded-xl border py-1.5 transition ${
-                    isSelected
-                      ? 'border-[#EF233C] bg-[#EF233C]/12 text-white'
+        <SomatraCalendar
+          title="Sleep Calendar"
+          defaultViewMode="week"
+          selectedDateKey={selectedDateKey}
+          signupCreatedAt={session?.user?.created_at ?? null}
+          className="w-full max-w-full min-w-0 overflow-x-hidden rounded-2xl border border-white/10 bg-[#11141B] p-4 md:col-span-7"
+          renderDayCell={(day, { isSelected }) => {
+            const resolved = resolveNightSleep(
+              day.dateKey,
+              effectiveWearableMap,
+              manualSleepLogs,
+              hasTelemetry
+            );
+            const dayScore = resolved ? resolved.score : null;
+            return (
+              <TactileButton
+                type="button"
+                onClick={() => setSelectedDateKey(day.dateKey)}
+                aria-label={`${day.weekdayShort} ${day.dayNumber}, ${
+                  dayScore !== null ? `Sleep score ${dayScore}` : 'No sleep logged'
+                }`}
+                className={`flex min-w-0 flex-col items-center justify-center rounded-xl border py-1.5 transition ${
+                  !day.inCurrentMonth ? 'opacity-35 hover:opacity-65' : ''
+                } ${
+                  isSelected
+                    ? 'border-[#EF233C] bg-[#EF233C]/12 text-white'
+                    : day.isToday
+                      ? 'border-[#EF233C]/50 bg-[#EF233C]/[0.06] text-white'
                       : dayScore !== null
                         ? 'border-white/10 bg-white/[0.03] text-white hover:border-white/20'
                         : 'border-white/[0.05] bg-[#0A0C10]/60 text-slate-400 hover:border-white/12'
-                  }`}
-                >
-                  <span
-                    className={`text-[9px] font-bold uppercase ${
-                      day.isToday ? 'text-[#EF233C]' : 'text-slate-500'
-                    }`}
-                  >
-                    {day.weekdayShort.slice(0, 3)}
-                  </span>
-                  <MiniSleepDayRing
-                    dayNumber={day.dayNumber}
-                    score={dayScore}
-                    isSelected={isSelected}
-                  />
-                </TactileButton>
-              );
-            })}
-          </div>
-        </div>
+                }`}
+              >
+                <MiniSleepDayRing
+                  dayNumber={day.dayNumber}
+                  score={dayScore}
+                  isSelected={isSelected}
+                  isToday={day.isToday}
+                />
+              </TactileButton>
+            );
+          }}
+        />
 
         {/* Circadian Consistency & Ideal Wind-Down */}
         <div className="flex flex-col justify-between rounded-2xl border border-white/10 bg-[#11141B] p-4 sm:p-5 md:col-span-5">
@@ -1103,7 +1050,13 @@ const HealthSleepSection: React.FC<{
         {diagnostics.length > 0 ? (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {diagnostics.map((flag) => {
+              const isElevated = flag.severity === 'elevated';
               const isWatch = flag.severity !== 'optimal';
+              const badgeLabel = isElevated
+                ? 'Elevated'
+                : isWatch
+                  ? 'Pattern Watch'
+                  : 'Optimal';
               return (
                 <div
                   key={flag.id}
@@ -1113,15 +1066,19 @@ const HealthSleepSection: React.FC<{
                     <div className="flex items-center justify-between gap-2">
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold uppercase ${
-                          isWatch
-                            ? 'bg-[#EF233C]/15 text-[#EF233C]'
-                            : 'bg-emerald-500/15 text-emerald-300'
+                          isElevated
+                            ? 'bg-[#EF233C]/20 text-[#EF233C] ring-1 ring-[#EF233C]/35'
+                            : isWatch
+                              ? 'bg-amber-500/15 text-amber-300'
+                              : 'bg-emerald-500/15 text-emerald-300'
                         }`}
                       >
-                        {isWatch ? 'Pattern Watch' : 'Optimal'}
+                        {badgeLabel}
                       </span>
                       {isWatch ? (
-                        <AlertTriangle className="h-4 w-4 text-[#EF233C]" />
+                        <AlertTriangle
+                          className={`h-4 w-4 ${isElevated ? 'text-[#EF233C]' : 'text-amber-400'}`}
+                        />
                       ) : (
                         <ShieldAlert className="h-4 w-4 text-emerald-400" />
                       )}
@@ -1627,11 +1584,11 @@ const HealthTrainingSection: React.FC = () => {
     videos,
     startWorkout,
     navigateTo,
+    session,
   } = useSomatra();
 
   const [metric, setMetric] = useState<'activeMin' | 'kcal'>('activeMin');
-  const [calendarMode, setCalendarMode] = useState<'week' | 'month'>('week');
-  const [selectedOffset, setSelectedOffset] = useState<number | null>(null);
+  const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
   const [selectedLog, setSelectedLog] = useState<WorkoutLogEntry | null>(null);
 
   const { weeklyData, last7DayLogs } = useMemo(() => {
@@ -1661,31 +1618,19 @@ const HealthTrainingSection: React.FC = () => {
     return { weeklyData: data, last7DayLogs: collectedLogs };
   }, [workoutLogs]);
 
-  const calendarDays = useMemo(() => {
-    const today = new Date();
-    return Array.from({ length: 28 }, (_, i) => {
-      const offsetFromToday = 27 - i;
-      const d = new Date(today);
-      d.setDate(today.getDate() - offsetFromToday);
-      const localDate = getLocalDateKey(d);
-      const dayLogs = workoutLogs.filter((l) => toLocalDateKey(l.completedAt) === localDate);
-      return {
-        offsetFromToday,
-        dayNumber: d.getDate(),
-        weekdayShort: d.toLocaleDateString('en-US', { weekday: 'short' }),
-        isoDate: localDate,
-        logs: dayLogs,
-      };
-    });
+  const logsByDateKey = useMemo(() => {
+    const map: Record<string, WorkoutLogEntry[]> = {};
+    for (const log of workoutLogs) {
+      const key = toLocalDateKey(log.completedAt);
+      if (!map[key]) map[key] = [];
+      map[key].push(log);
+    }
+    return map;
   }, [workoutLogs]);
 
-  const displayedDays = calendarMode === 'week' ? calendarDays.slice(-7) : calendarDays;
-  const activeDay =
-    selectedOffset !== null
-      ? calendarDays.find((d) => d.offsetFromToday === selectedOffset) ?? null
-      : null;
+  const activeDayLogs = selectedDateKey ? logsByDateKey[selectedDateKey] ?? [] : [];
   const visibleHistoryLogs =
-    activeDay && activeDay.logs.length > 0 ? activeDay.logs : workoutLogs.slice(0, 8);
+    selectedDateKey && activeDayLogs.length > 0 ? activeDayLogs : workoutLogs.slice(0, 8);
 
   const totalMin = weeklyData.reduce((acc, d) => acc + d.activeMin, 0);
   const totalKcal = weeklyData.reduce((acc, d) => acc + d.kcal, 0);
@@ -1911,67 +1856,52 @@ const HealthTrainingSection: React.FC = () => {
 
       {/* Activity Calendar + Workout History */}
       <div className="grid w-full max-w-full gap-4 md:grid-cols-12">
-        <div className="w-full max-w-full min-w-0 overflow-x-hidden rounded-2xl border border-white/10 bg-[#11141B] p-4 md:col-span-6">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2 text-sm font-bold text-white">
-              <Calendar className="h-4 w-4 shrink-0 text-[#EF233C]" />
-              <span className="truncate">Activity Calendar</span>
-            </div>
-            <div className="flex shrink-0 rounded-lg border border-white/10 bg-[#0A0C10] p-0.5 text-[11px] font-bold">
-              <button
+        <SomatraCalendar
+          title="Activity Calendar"
+          defaultViewMode="week"
+          selectedDateKey={selectedDateKey}
+          signupCreatedAt={session?.user?.created_at ?? null}
+          className="w-full max-w-full min-w-0 overflow-x-hidden rounded-2xl border border-white/10 bg-[#11141B] p-4 md:col-span-6"
+          renderDayCell={(day, { isSelected }) => {
+            const dayLogs = logsByDateKey[day.dateKey] ?? [];
+            const hasWorkout = dayLogs.length > 0;
+            return (
+              <TactileButton
                 type="button"
-                onClick={() => setCalendarMode('week')}
-                className={`rounded-md px-2.5 py-1 transition ${
-                  calendarMode === 'week' ? 'bg-white text-[#0A0C10]' : 'text-slate-400 hover:text-white'
+                onClick={() =>
+                  setSelectedDateKey((prev) => (prev === day.dateKey ? null : day.dateKey))
+                }
+                aria-label={`${day.weekdayShort} ${day.dayNumber}, ${
+                  hasWorkout ? `${dayLogs.length} workout(s)` : 'No workouts'
                 }`}
-              >
-                Week
-              </button>
-              <button
-                type="button"
-                onClick={() => setCalendarMode('month')}
-                className={`rounded-md px-2.5 py-1 transition ${
-                  calendarMode === 'month' ? 'bg-white text-[#0A0C10]' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                Month
-              </button>
-            </div>
-          </div>
-
-          <div className="grid w-full grid-cols-7 gap-1 sm:gap-1.5">
-            {displayedDays.map((day) => {
-              const hasWorkout = day.logs.length > 0;
-              const isSelected = activeDay !== null && day.offsetFromToday === activeDay.offsetFromToday;
-              return (
-                <TactileButton
-                  key={day.isoDate}
-                  type="button"
-                  onClick={() =>
-                    setSelectedOffset((prev) =>
-                      prev === day.offsetFromToday ? null : day.offsetFromToday
-                    )
-                  }
-                  className={`flex min-h-[46px] min-w-0 flex-col items-center justify-center rounded-xl border py-1.5 transition ${
-                    isSelected
-                      ? 'border-[#EF233C] bg-[#EF233C]/15 text-white'
+                className={`flex min-h-[42px] min-w-0 flex-col items-center justify-center rounded-xl border py-1.5 transition ${
+                  !day.inCurrentMonth ? 'opacity-35 hover:opacity-65' : ''
+                } ${
+                  isSelected
+                    ? 'border-[#EF233C] bg-[#EF233C]/15 text-white'
+                    : day.isToday
+                      ? 'border-[#EF233C]/50 bg-[#EF233C]/[0.06] text-white'
                       : hasWorkout
                         ? 'border-white/12 bg-white/[0.04] text-white'
                         : 'border-white/5 bg-white/[0.015] text-slate-500 hover:text-slate-300'
+                }`}
+              >
+                <span
+                  className={`font-mono-telemetry text-xs font-extrabold ${
+                    day.isToday && !isSelected ? 'text-[#EF233C]' : ''
                   }`}
                 >
-                  <span className="text-[9px] font-semibold uppercase">{day.weekdayShort}</span>
-                  <span className="font-mono-telemetry text-xs font-extrabold">{day.dayNumber}</span>
-                  <span
-                    className={`mt-0.5 h-1.5 w-1.5 rounded-full ${
-                      hasWorkout ? 'bg-[#EF233C]' : 'bg-transparent'
-                    }`}
-                  />
-                </TactileButton>
-              );
-            })}
-          </div>
-        </div>
+                  {day.dayNumber}
+                </span>
+                <span
+                  className={`mt-0.5 h-1.5 w-1.5 rounded-full ${
+                    hasWorkout ? 'bg-[#EF233C]' : 'bg-transparent'
+                  }`}
+                />
+              </TactileButton>
+            );
+          }}
+        />
 
         {/* Workout History List */}
         <div className="w-full max-w-full min-w-0 space-y-2.5 overflow-x-hidden rounded-2xl border border-white/10 bg-[#11141B] p-4 md:col-span-6">
@@ -1979,8 +1909,8 @@ const HealthTrainingSection: React.FC = () => {
             <div className="min-w-0 flex-1">
               <h3 className="text-sm font-bold text-white">Workout History</h3>
               <p className="truncate text-[11px] text-slate-400">
-                {activeDay && activeDay.logs.length > 0
-                  ? `${activeDay.logs.length} session(s) on ${activeDay.isoDate}`
+                {selectedDateKey && activeDayLogs.length > 0
+                  ? `${activeDayLogs.length} session(s) on ${selectedDateKey}`
                   : `Recent sessions (${workoutLogs.length} total)`}
               </p>
             </div>

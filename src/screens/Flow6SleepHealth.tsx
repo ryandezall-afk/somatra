@@ -640,7 +640,9 @@ export const Screen22SleepReview: React.FC = () => {
             onClick={() => navigateTo('20_settings_pro')}
             className="rounded-full bg-amber-500/15 px-3.5 py-1.5 text-xs font-bold text-amber-300 ring-1 ring-amber-400/35"
           >
-            Pro / Self-Host Unlocks Full History
+            {import.meta.env.DEV
+              ? 'Pro / Self-Host Unlocks Full History'
+              : 'Somatra Pro Unlocks Full History'}
           </TactileButton>
         )}
       </div>

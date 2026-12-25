@@ -131,7 +131,7 @@ const ScreenRouter: React.FC = () => {
       {/* Persistent Global Overlays & Sheets */}
       <FloatingWorkoutMiniPlayer />
       <Screen12QuickLogSheet />
-      <CustomServerSheet />
+      {import.meta.env.DEV && <CustomServerSheet />}
       <AddToSessionSheet />
       <SomatraProPaywallSheet />
     </AppShell>

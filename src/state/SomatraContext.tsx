@@ -119,7 +119,9 @@ import {
   computeEstimatedCalories,
   computeHrZoneDistribution,
   deriveEffortFromHrZone,
+  deriveEffortLevelFromRpe,
   EFFORT_LEVEL_META,
+  getRpeCalorieMultiplier,
   RESTING_MEDITATION_KCAL_PER_MIN,
 } from '../services/workoutMetrics';
 import {
@@ -517,6 +519,7 @@ export interface SomatraContextValue {
   restoreMinimizedWorkout: () => void;
   setWorkoutFullscreen: (fullscreen: boolean) => void;
   setWorkoutEffortLevel: (level: WorkoutEffortLevel) => void;
+  setWorkoutRpe: (rpe: number) => void;
   restartActiveWorkout: () => void;
   finishActiveWorkout: (rpe?: number) => void;
   updateLastCompletedRpe: (rpe: number) => void;
@@ -606,11 +609,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   // Onboarding
-  const [selectedGoals, setSelectedGoals] = useState<FitnessGoalId[]>([
-    'strength',
-    'better_sleep',
-    'heart_health',
-  ]);
+  const [selectedGoals, setSelectedGoals] = useState<FitnessGoalId[]>([]);
   const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState<boolean>(false);
 
   // Wearable & Telemetry
@@ -921,13 +920,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
           : prev.video.estimatedCalories / Math.max(300, prev.video.durationSec);
         const effortMultiplier = isMeditation
           ? 1.0
-          : prev.effortLevel === 'Max'
-            ? 1.18
-            : prev.effortLevel === 'Hard'
-              ? 1.08
-              : prev.effortLevel === 'Easy'
-                ? 0.85
-                : 1.0;
+          : getRpeCalorieMultiplier(prev.selectedRpe);
 
         const bleSnap = bleHrManager.getState();
         if (bleSnap.status === 'connected' && bleSnap.liveBpm !== null) {
@@ -1125,11 +1118,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const toggleGoal = useCallback((goal: FitnessGoalId) => {
     setSelectedGoals((prev) =>
-      prev.includes(goal)
-        ? prev.length > 1
-          ? prev.filter((g) => g !== goal)
-          : prev
-        : [...prev, goal]
+      prev.includes(goal) ? prev.filter((g) => g !== goal) : [...prev, goal]
     );
   }, []);
 
@@ -1713,14 +1702,18 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
       mergeVideos(curated.videos);
       void upsertFitnessVideosToSupabase(curated.videos);
       const ids = curated.videos.map((v) => v.youtubeVideoId);
+      const trimmedTitle = curated.title.trim();
+      const customTitle = /\(Custom\)$/i.test(trimmedTitle)
+        ? trimmedTitle
+        : `${trimmedTitle} (Custom)`;
       const created = createPlaylist(
-        `${curated.title} (Custom)`,
+        customTitle,
         `${curated.description} · Customized from ${curated.category} Daily Session`,
         ids
       );
       const result: SavedWorkoutPlaylist = created ?? {
         id: `pl-${Date.now()}`,
-        name: `${curated.title} (Custom)`,
+        name: customTitle,
         description: curated.description,
         youtubeVideoIds: ids,
         updatedAt: new Date().toISOString(),
@@ -1963,18 +1956,38 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setActiveWorkout((prev) => (prev ? { ...prev, isFullscreen: fullscreen } : prev));
   }, []);
 
-  const setWorkoutEffortLevel = useCallback((level: WorkoutEffortLevel) => {
-    setActiveWorkout((prev) =>
-      prev
-        ? {
-            ...prev,
-            effortLevel: level,
-            selectedRpe: EFFORT_LEVEL_META[level].rpe,
-            hasUserSelectedEffort: true,
-          }
-        : prev
-    );
-  }, []);
+  const setWorkoutRpe = useCallback((rpe: number) => {
+    const cleanRpe = Math.max(1, Math.min(10, Math.round(rpe)));
+    const nextLevel = deriveEffortLevelFromRpe(cleanRpe);
+    const bleSnap = bleHrManager.getState();
+    const hasLiveHrSensor =
+      (bleSnap.status === 'connected' && bleSnap.liveBpm !== null) || isDemoMode;
+
+    setActiveWorkout((prev) => {
+      if (!prev) return prev;
+      let nextAccum = prev.accumulatedCalories;
+      if (!hasLiveHrSensor && prev.video.category !== 'Meditation' && prev.accumulatedCalories > 0) {
+        const prevMult = getRpeCalorieMultiplier(prev.selectedRpe);
+        const nextMult = getRpeCalorieMultiplier(cleanRpe);
+        nextAccum = prev.accumulatedCalories * (nextMult / prevMult);
+      }
+      return {
+        ...prev,
+        effortLevel: nextLevel,
+        selectedRpe: cleanRpe,
+        hasUserSelectedEffort: true,
+        accumulatedCalories: nextAccum,
+        liveCalories: Math.round(nextAccum),
+      };
+    });
+  }, [isDemoMode]);
+
+  const setWorkoutEffortLevel = useCallback(
+    (level: WorkoutEffortLevel) => {
+      setWorkoutRpe(EFFORT_LEVEL_META[level].rpe);
+    },
+    [setWorkoutRpe]
+  );
 
   const restartActiveWorkout = useCallback(() => {
     setActiveWorkout((prev) =>
@@ -2089,10 +2102,21 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     (rpe: number) => {
       const cleanRpe = Math.max(1, Math.min(10, Math.round(rpe)));
       const targetId = lastCompletedSummary?.id ?? workoutLogs[0]?.id ?? null;
-      setLastCompletedSummary((prev) => (prev ? { ...prev, rpe: cleanRpe } : prev));
+
+      const applyRpePatch = (item: WorkoutLogEntry): WorkoutLogEntry => {
+        if (item.avgHr === null && item.category !== 'Meditation' && item.caloriesBurned > 0) {
+          const prevMult = getRpeCalorieMultiplier(item.rpe);
+          const nextMult = getRpeCalorieMultiplier(cleanRpe);
+          const adjustedCalories = Math.max(1, Math.round(item.caloriesBurned * (nextMult / prevMult)));
+          return { ...item, rpe: cleanRpe, caloriesBurned: adjustedCalories };
+        }
+        return { ...item, rpe: cleanRpe };
+      };
+
+      setLastCompletedSummary((prev) => (prev ? applyRpePatch(prev) : prev));
       setWorkoutLogs((prev) =>
         prev.map((item, idx) =>
-          (targetId ? item.id === targetId : idx === 0) ? { ...item, rpe: cleanRpe } : item
+          (targetId ? item.id === targetId : idx === 0) ? applyRpePatch(item) : item
         )
       );
       if (targetId) {
@@ -2556,6 +2580,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     restoreMinimizedWorkout,
     setWorkoutFullscreen,
     setWorkoutEffortLevel,
+    setWorkoutRpe,
     restartActiveWorkout,
     finishActiveWorkout,
     updateLastCompletedRpe,

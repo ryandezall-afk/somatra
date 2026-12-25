@@ -4,7 +4,6 @@ import {
   Activity,
   Award,
   Brain,
-  Calendar,
   Flame,
   HeartPulse,
   Play,
@@ -27,6 +26,7 @@ import {
   StaggerList,
   TactileButton,
 } from '../components/motion/MotionPrimitives';
+import { SomatraCalendar } from '../components/shared/SomatraCalendar';
 
 const FLOW4_TABS: Array<{ id: ScreenId; label: string }> = [
   { id: '13_calendar', label: 'Calendar' },
@@ -114,35 +114,20 @@ function aggregateWeightedHrZones(logs: WorkoutLogEntry[]): HrZoneDistribution |
  * SCREEN 13: Activity & Workout Calendar
  */
 export const Screen13Calendar: React.FC = () => {
-  const { workoutLogs, setQuickLogSheetOpen } = useSomatra();
-  const [viewMode, setViewMode] = useState<'month' | 'week'>('month');
-  const [selectedOffset, setSelectedOffset] = useState<number>(0); // Today
+  const { workoutLogs, setQuickLogSheetOpen, session } = useSomatra();
+  const [selectedDateKey, setSelectedDateKey] = useState<string>(() => getLocalDateKey());
 
-  // Build 28-day grid ending today in local timezone
-  const calendarDays = useMemo(() => {
-    const today = new Date();
-    return Array.from({ length: 28 }, (_, i) => {
-      const offsetFromToday = 27 - i;
-      const d = new Date(today);
-      d.setDate(today.getDate() - offsetFromToday);
-      const localDate = getLocalDateKey(d);
-      const dayLogs = workoutLogs.filter(
-        (l) => toLocalDateKey(l.completedAt) === localDate
-      );
-      return {
-        offsetFromToday,
-        dayNumber: d.getDate(),
-        weekdayShort: d.toLocaleDateString('en-US', { weekday: 'short' }),
-        isoDate: localDate,
-        logs: dayLogs,
-      };
-    });
+  const logsByDateKey = useMemo(() => {
+    const map: Record<string, WorkoutLogEntry[]> = {};
+    for (const log of workoutLogs) {
+      const key = toLocalDateKey(log.completedAt);
+      if (!map[key]) map[key] = [];
+      map[key].push(log);
+    }
+    return map;
   }, [workoutLogs]);
 
-  const displayedDays = viewMode === 'week' ? calendarDays.slice(-7) : calendarDays;
-  const activeDay =
-    calendarDays.find((d) => d.offsetFromToday === selectedOffset) ??
-    calendarDays[calendarDays.length - 1];
+  const activeDayLogs = logsByDateKey[selectedDateKey] ?? [];
 
   return (
     <div className="space-y-5">
@@ -168,82 +153,68 @@ export const Screen13Calendar: React.FC = () => {
       <Flow4SubNav />
 
       <div className="grid gap-4 md:grid-cols-12 md:items-start md:gap-5">
-        <div className="rounded-3xl somatra-card p-3.5 sm:p-5 md:col-span-7">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-bold text-white">
-              <Calendar className="h-4 w-4 text-[#00F5A0]" />
-              <span>Last {viewMode === 'month' ? '28 Days' : '7 Days'}</span>
-            </div>
-
-            <div className="flex rounded-xl bg-white/[0.05] p-1 text-xs font-bold">
-              <button
+        <SomatraCalendar
+          title="Activity Calendar"
+          defaultViewMode="month"
+          selectedDateKey={selectedDateKey}
+          signupCreatedAt={session?.user?.created_at ?? null}
+          accentColorClass="text-[#00F5A0]"
+          gridGapClass="gap-1 sm:gap-2"
+          className="rounded-3xl somatra-card p-3.5 sm:p-5 md:col-span-7"
+          renderDayCell={(day, { isSelected }) => {
+            const dayLogs = logsByDateKey[day.dateKey] ?? [];
+            const hasWorkout = dayLogs.length > 0;
+            return (
+              <TactileButton
                 type="button"
-                onClick={() => setViewMode('month')}
-                className={`min-h-[40px] rounded-lg px-3 py-1.5 ${
-                  viewMode === 'month' ? 'bg-white/15 text-white' : 'text-slate-400'
+                onClick={() => setSelectedDateKey(day.dateKey)}
+                aria-label={`${day.weekdayShort} ${day.dayNumber}, ${
+                  hasWorkout ? `${dayLogs.length} workout(s)` : 'No workouts'
                 }`}
-              >
-                Monthly
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('week')}
-                className={`min-h-[40px] rounded-lg px-3 py-1.5 ${
-                  viewMode === 'week' ? 'bg-white/15 text-white' : 'text-slate-400'
-                }`}
-              >
-                Weekly
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-7 gap-1 sm:gap-2">
-            {displayedDays.map((day) => {
-              const hasWorkout = day.logs.length > 0;
-              const isSelected = day.offsetFromToday === activeDay.offsetFromToday;
-              return (
-                <TactileButton
-                  key={day.isoDate}
-                  type="button"
-                  onClick={() => setSelectedOffset(day.offsetFromToday)}
-                  className={`flex min-h-[48px] flex-col items-center justify-center rounded-xl border py-2 transition sm:rounded-2xl sm:py-2.5 ${
-                    isSelected
-                      ? 'border-[#00F5A0] bg-[#00F5A0]/15 text-white'
+                className={`flex min-h-[44px] flex-col items-center justify-center rounded-xl border py-2 transition sm:rounded-2xl sm:py-2.5 ${
+                  !day.inCurrentMonth ? 'opacity-35 hover:opacity-65' : ''
+                } ${
+                  isSelected
+                    ? 'border-[#00F5A0] bg-[#00F5A0]/15 text-white'
+                    : day.isToday
+                      ? 'border-[#00F5A0]/50 bg-[#00F5A0]/[0.06] text-white'
                       : hasWorkout
                         ? 'border-white/12 bg-white/[0.04] text-white'
                         : 'border-white/5 bg-white/[0.015] text-slate-500 hover:text-slate-300'
+                }`}
+              >
+                <span
+                  className={`font-mono-telemetry text-xs font-extrabold sm:text-sm ${
+                    day.isToday && !isSelected ? 'text-[#00F5A0]' : ''
                   }`}
                 >
-                  <span className="text-[9px] font-semibold uppercase sm:text-[10px]">{day.weekdayShort}</span>
-                  <span className="mt-0.5 font-mono-telemetry text-xs font-extrabold sm:text-sm">
-                    {day.dayNumber}
-                  </span>
-                  <span
-                    className={`mt-1 h-1.5 w-1.5 rounded-full ${
-                      hasWorkout
-                        ? 'bg-[#00F5A0] shadow-[0_0_8px_#00F5A0]'
-                        : 'bg-transparent'
-                    }`}
-                  />
-                </TactileButton>
-              );
-            })}
-          </div>
-        </div>
+                  {day.dayNumber}
+                </span>
+                <span
+                  className={`mt-1 h-1.5 w-1.5 rounded-full ${
+                    hasWorkout
+                      ? 'bg-[#00F5A0] shadow-[0_0_8px_#00F5A0]'
+                      : 'bg-transparent'
+                  }`}
+                />
+              </TactileButton>
+            );
+          }}
+        />
 
         {/* Day-by-Day Logs */}
         <div className="space-y-3 md:col-span-5">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-bold text-white">
-            Sessions on {activeDay.isoDate}
+            Sessions on {selectedDateKey}
           </h3>
           <span className="text-xs text-slate-400">
             {workoutLogs.length} total logged workouts
           </span>
         </div>
 
-        {activeDay.logs.length > 0 ? (
-          activeDay.logs.map((log) => (
+        {activeDayLogs.length > 0 ? (
+          activeDayLogs.map((log) => (
             <div
               key={log.id}
               className="flex flex-wrap items-center justify-between gap-4 rounded-2xl somatra-card p-4"
@@ -284,7 +255,7 @@ export const Screen13Calendar: React.FC = () => {
             ) : (
               <>
                 <p className="text-xs text-slate-400">
-                  Rest &amp; Recovery day on {activeDay.isoDate}. Recent completed workouts:
+                  Rest &amp; Recovery day on {selectedDateKey}. Recent completed workouts:
                 </p>
                 <div className="mt-3 space-y-2">
                   {workoutLogs.slice(0, 3).map((log) => (

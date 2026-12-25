@@ -70,7 +70,7 @@ export const CustomServerSheet: React.FC = () => {
 
   return (
     <GlassBottomSheet
-      open={isCustomServerSheetOpen}
+      open={import.meta.env.DEV && isCustomServerSheetOpen}
       onClose={() => setCustomServerSheetOpen(false)}
       title="Use Custom Server (Self-Hosted)"
       subtitle="Point Somatra to your own Supabase instance via @pos/ecosystem-core"

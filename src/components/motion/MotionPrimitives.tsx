@@ -581,7 +581,9 @@ export const SensorCapabilityCard: React.FC<{
                 </div>
                 <p className="text-xs font-bold text-white">Somatra Pro Intelligence</p>
                 <p className="mt-0.5 max-w-[210px] text-[11px] text-slate-400">
-                  Unlock deep diagnostics or switch to Self-Hosted Custom Server
+                  {import.meta.env.DEV
+                    ? 'Unlock deep diagnostics or switch to Self-Hosted Custom Server'
+                    : 'Upgrade to Somatra Pro to unlock deep diagnostics'}
                 </p>
                 {onUnlockPro && (
                   <TactileButton
@@ -589,7 +591,7 @@ export const SensorCapabilityCard: React.FC<{
                     onClick={onUnlockPro}
                     className="mt-2.5 rounded-full bg-amber-500/20 px-3 py-1 text-[11px] font-semibold text-amber-300 ring-1 ring-amber-400/40 hover:bg-amber-500/30"
                   >
-                    View Pro / Self-Host
+                    {import.meta.env.DEV ? 'View Pro / Self-Host' : 'Upgrade to Pro'}
                   </TactileButton>
                 )}
               </>

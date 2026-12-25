@@ -10,7 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
-  Copy,
+  CopyPlus,
   Dumbbell,
   Edit3,
   Flame,
@@ -69,6 +69,7 @@ import type {
 } from '../types/somatra';
 import {
   AnimatedNumber,
+  GlassBottomSheet,
   GlowingRing,
   ShimmerSkeleton,
   SOMATRA_SPRING,
@@ -203,8 +204,8 @@ export const WorkoutCatalogCard: React.FC<{
               e.stopPropagation();
               onToggleSave(video.youtubeVideoId, video);
             }}
-            aria-label="Save workout"
-            title={isSaved ? 'Saved in Favorites' : 'Save Workout'}
+            aria-label={isSaved ? 'Saved' : 'Save'}
+            title={isSaved ? 'Saved' : 'Save'}
             className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full backdrop-blur-md transition ${
               isSaved
                 ? 'bg-[#EF233C] text-white'
@@ -292,10 +293,10 @@ export const WorkoutCatalogCard: React.FC<{
           <TactileButton
             type="button"
             onClick={() => onQuickPlay(video)}
-            className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-[#0A0C10] transition hover:bg-white/90"
+            className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-[#0A0C10] transition hover:bg-white/90"
           >
             <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
-            Stream
+            <span>Play</span>
           </TactileButton>
         </div>
       </div>
@@ -378,7 +379,7 @@ export const CuratedSessionCard: React.FC<{
           className="inline-flex min-h-[44px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-extrabold text-[#0A0C10] transition hover:bg-white/90"
         >
           <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
-          <span className="truncate">Start Session</span>
+          <span className="truncate">Play</span>
         </TactileButton>
         <TactileButton
           type="button"
@@ -1620,36 +1621,36 @@ export const Screen08WorkoutDetail: React.FC = () => {
       transition={SOMATRA_SPRING}
       className="mx-auto max-w-4xl space-y-6"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2">
         <TactileButton
           type="button"
           onClick={() => navigateTo('06_explore')}
-          className="inline-flex min-h-[44px] items-center gap-2 rounded-2xl somatra-card px-3.5 py-2 text-xs font-bold text-slate-300 hover:text-white"
+          className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl somatra-card px-3 py-2 text-xs font-bold text-slate-300 hover:text-white"
         >
-          <ArrowLeft className="h-4 w-4" />
-          Back to Workouts
+          <ArrowLeft className="h-4 w-4 shrink-0" />
+          <span>Back</span>
         </TactileButton>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <TactileButton
             type="button"
             onClick={() => openAddToSessionSheet(selectedVideo)}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl somatra-card px-3.5 py-2 text-xs font-bold text-[#00D9F5] hover:text-white"
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl somatra-card px-3 py-2 text-xs font-bold text-[#00D9F5] hover:text-white"
           >
-            <ListPlus className="h-3.5 w-3.5" />
-            Add to Session
+            <ListPlus className="h-3.5 w-3.5 shrink-0" />
+            <span>Add to Session</span>
           </TactileButton>
           <TactileButton
             type="button"
             onClick={() => toggleFavoriteVideo(selectedVideo.youtubeVideoId, selectedVideo)}
-            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl px-3.5 py-2 text-xs font-bold ${
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl px-3 py-2 text-xs font-bold ${
               isSaved
                 ? 'bg-[#00F5A0]/15 text-[#00F5A0] ring-1 ring-[#00F5A0]/40'
                 : 'somatra-card text-slate-300 hover:text-white'
             }`}
           >
-            <Bookmark className="h-3.5 w-3.5" fill={isSaved ? 'currentColor' : 'none'} />
-            {isSaved ? 'Saved' : 'Save Workout'}
+            <Bookmark className="h-3.5 w-3.5 shrink-0" fill={isSaved ? 'currentColor' : 'none'} />
+            <span>{isSaved ? 'Saved' : 'Save'}</span>
           </TactileButton>
         </div>
       </div>
@@ -1707,10 +1708,10 @@ export const Screen08WorkoutDetail: React.FC = () => {
           <TactileButton
             type="button"
             onClick={() => startWorkout(selectedVideo)}
-            className="inline-flex min-h-[48px] w-full shrink-0 items-center justify-center gap-2 rounded-2xl grad-activity px-6 py-3.5 text-sm font-extrabold text-[#07090E] shadow-xl shadow-[#00F5A0]/25 sm:w-auto"
+            className="inline-flex min-h-[48px] w-full shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-2xl grad-activity px-6 py-3.5 text-sm font-extrabold text-[#07090E] shadow-xl shadow-[#00F5A0]/25 sm:w-auto"
           >
-            <Play className="h-4 w-4 fill-current" />
-            Start Workout
+            <Play className="h-4 w-4 shrink-0 fill-current" />
+            <span>Play</span>
           </TactileButton>
         </div>
       </div>
@@ -1878,25 +1879,26 @@ export const Screen25CreatorProfile: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center justify-between gap-2">
         <TactileButton
           type="button"
           onClick={() => navigateTo('06_explore')}
-          className="inline-flex items-center gap-2 rounded-2xl somatra-card px-3.5 py-2 text-xs font-bold text-slate-300 hover:text-white"
+          className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl somatra-card px-3 py-2 text-xs font-bold text-slate-300 hover:text-white"
         >
-          <ArrowLeft className="h-4 w-4" />
-          Back to Workouts
+          <ArrowLeft className="h-4 w-4 shrink-0" />
+          <span>Back</span>
         </TactileButton>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <TactileButton
             type="button"
             disabled={refreshing}
+            aria-busy={refreshing}
             onClick={() => void fetchProfile({ forceRefresh: true })}
-            className="inline-flex items-center gap-1.5 rounded-2xl bg-white/8 px-3.5 py-2 text-xs font-bold text-slate-200 ring-1 ring-white/10 hover:bg-white/14 disabled:opacity-50"
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl bg-white/8 px-3 py-2 text-xs font-bold text-slate-200 ring-1 ring-white/10 hover:bg-white/14 disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 text-[#00D9F5] ${refreshing ? 'animate-spin' : ''}`} />
-            {refreshing ? 'Refreshing...' : 'Refresh Uploads'}
+            <RefreshCw className={`h-3.5 w-3.5 shrink-0 text-[#00D9F5] ${refreshing ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
           </TactileButton>
 
           <TactileButton
@@ -1908,14 +1910,14 @@ export const Screen25CreatorProfile: React.FC = () => {
                 thumbnailUrl: cacheEntry?.thumbnailUrl ?? undefined,
               })
             }
-            className={`inline-flex items-center gap-1.5 rounded-2xl px-4 py-2 text-xs font-extrabold ${
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl px-3.5 py-2 text-xs font-extrabold ${
               isFollowing
                 ? 'bg-[#00F5A0]/15 text-[#00F5A0] ring-1 ring-[#00F5A0]/40'
                 : 'grad-activity text-[#07090E]'
             }`}
           >
-            {isFollowing ? <UserCheck className="h-4 w-4" /> : <UserPlus className="h-4 w-4" />}
-            {isFollowing ? 'Following Creator' : 'Follow Creator'}
+            {isFollowing ? <UserCheck className="h-3.5 w-3.5 shrink-0" /> : <UserPlus className="h-3.5 w-3.5 shrink-0" />}
+            <span>{isFollowing ? 'Following' : 'Follow'}</span>
           </TactileButton>
         </div>
       </div>
@@ -1959,7 +1961,7 @@ export const Screen25CreatorProfile: React.FC = () => {
         <div className="rounded-3xl somatra-card p-10 text-center">
           <p className="text-sm font-bold text-white">No embeddable uploads found for this creator.</p>
           <p className="mt-1 text-xs text-slate-400">
-            Tap Refresh Uploads or sign in to sync live creator uploads.
+            Tap Refresh or sign in to sync live creator uploads.
           </p>
         </div>
       ) : (
@@ -2038,6 +2040,7 @@ export const Screen26SessionDetail: React.FC = () => {
   const [videoPickerQuery, setVideoPickerQuery] = useState('');
   const [showAddPicker, setShowAddPicker] = useState(false);
   const [savedPlatform, setSavedPlatform] = useState(false);
+  const [duplicateConfirmOpen, setDuplicateConfirmOpen] = useState(false);
 
   const fallbackPlatform = todayPlatformSessions[0];
   const target =
@@ -2055,6 +2058,7 @@ export const Screen26SessionDetail: React.FC = () => {
 
   useEffect(() => {
     setSavedPlatform(false);
+    setDuplicateConfirmOpen(false);
     setShowAddPicker(false);
     setVideoPickerQuery('');
     if (target?.kind === 'user' && userPlaylist) {
@@ -2078,41 +2082,39 @@ export const Screen26SessionDetail: React.FC = () => {
         <TactileButton
           type="button"
           onClick={() => navigateTo('05_home')}
-          className="mt-3 rounded-xl grad-activity px-4 py-2 text-xs font-extrabold text-[#07090E]"
+          className="mt-3 inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl grad-activity px-3.5 py-2 text-xs font-extrabold text-[#07090E]"
         >
-          Back to Home
+          <ArrowLeft className="h-4 w-4 shrink-0" />
+          <span>Back</span>
         </TactileButton>
       </div>
     );
   }
 
-  const backLabel =
-    sessionDetailReturnScreen === '17_playlists'
-      ? 'Back to Saved & Sessions'
-      : sessionDetailReturnScreen === '06_explore' || sessionDetailReturnScreen === '07_search'
-        ? 'Back to Workouts'
-        : 'Back to Home';
-
   // ---- PLATFORM CURATED SESSION (READ-ONLY) ----
   if (target.kind === 'platform') {
     const curated = target.session;
     const lead = curated.videos[0];
+    const trimmedCuratedTitle = curated.title.trim();
+    const customCopyTitle = /\(Custom\)$/i.test(trimmedCuratedTitle)
+      ? trimmedCuratedTitle
+      : `${trimmedCuratedTitle} (Custom)`;
 
     return (
       <div className="mx-auto max-w-4xl space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2">
           <TactileButton
             type="button"
             onClick={() => navigateTo(sessionDetailReturnScreen)}
-            className="inline-flex items-center gap-2 rounded-2xl somatra-card px-3.5 py-2 text-xs font-bold text-slate-300 hover:text-white"
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl somatra-card px-3 py-2 text-xs font-bold text-slate-300 hover:text-white"
           >
-            <ArrowLeft className="h-4 w-4" />
-            {backLabel}
+            <ArrowLeft className="h-4 w-4 shrink-0" />
+            <span>Back</span>
           </TactileButton>
 
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.05] px-3 py-1.5 text-[11px] font-bold text-slate-300">
-            <Lock className="h-3 w-3 text-[#00D9F5]" />
-            Platform Curated · Read-Only
+          <span className="inline-flex min-w-0 items-center gap-1.5 truncate rounded-full border border-white/12 bg-white/[0.05] px-3 py-1.5 text-[11px] font-bold text-slate-300">
+            <Lock className="h-3 w-3 shrink-0 text-[#00D9F5]" />
+            <span className="truncate">Platform Curated · Read-Only</span>
           </span>
         </div>
 
@@ -2161,15 +2163,15 @@ export const Screen26SessionDetail: React.FC = () => {
               </p>
             </div>
 
-            {/* Platform Session Actions: Play, Save to Library, Duplicate & Customize */}
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            {/* Platform Session Actions: Play, Save, Duplicate */}
+            <div className="flex items-center gap-2 pt-1">
               <TactileButton
                 type="button"
                 onClick={() => startSessionQueue(curated.videos, curated.title, 0)}
-                className="inline-flex items-center gap-2 rounded-2xl grad-activity px-5 py-3 text-xs font-extrabold uppercase tracking-wider text-[#07090E] shadow-lg shadow-[#00F5A0]/20"
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-2xl grad-activity px-4 py-2.5 text-xs font-extrabold uppercase tracking-wider text-[#07090E] shadow-lg shadow-[#00F5A0]/20 sm:flex-none sm:px-5"
               >
-                <Play className="h-4 w-4 fill-current" />
-                Play Session
+                <Play className="h-4 w-4 shrink-0 fill-current" />
+                <span>Play</span>
               </TactileButton>
 
               <TactileButton
@@ -2178,27 +2180,73 @@ export const Screen26SessionDetail: React.FC = () => {
                   saveCuratedSessionToLibrary(curated, false);
                   setSavedPlatform(true);
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-2xl px-4 py-3 text-xs font-bold transition ${
+                className={`inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl px-4 py-2.5 text-xs font-bold transition ${
                   savedPlatform
                     ? 'bg-[#00F5A0]/20 text-[#00F5A0] ring-1 ring-[#00F5A0]/40'
                     : 'bg-white/8 text-white ring-1 ring-white/12 hover:bg-white/14'
                 }`}
               >
-                {savedPlatform ? <Check className="h-4 w-4" /> : <Bookmark className="h-4 w-4" />}
-                {savedPlatform ? 'Saved to Library' : 'Save to Library'}
+                {savedPlatform ? (
+                  <Check className="h-4 w-4 shrink-0" />
+                ) : (
+                  <Bookmark className="h-4 w-4 shrink-0" />
+                )}
+                <span>{savedPlatform ? 'Saved' : 'Save'}</span>
               </TactileButton>
 
               <TactileButton
                 type="button"
-                onClick={() => duplicatePlatformSessionToUser(curated, true)}
-                className="inline-flex items-center gap-1.5 rounded-2xl bg-[#00D9F5]/15 px-4 py-3 text-xs font-extrabold text-[#00D9F5] ring-1 ring-[#00D9F5]/35 hover:bg-[#00D9F5]/25"
+                onClick={() => setDuplicateConfirmOpen(true)}
+                aria-label="Duplicate & Customize"
+                title="Duplicate & Customize"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#00D9F5]/15 text-[#00D9F5] ring-1 ring-[#00D9F5]/35 transition hover:bg-[#00D9F5]/25"
               >
-                <Copy className="h-4 w-4" />
-                Duplicate &amp; Customize
+                <CopyPlus className="h-4 w-4 shrink-0" />
               </TactileButton>
             </div>
           </div>
         </div>
+
+        {/* Duplicate & Customize Confirmation Modal */}
+        <GlassBottomSheet
+          open={duplicateConfirmOpen}
+          onClose={() => setDuplicateConfirmOpen(false)}
+          title="Duplicate & Customize Session"
+          subtitle="Create an editable personal copy of this curated session in your library so you can add, remove, or reorder workouts."
+          maxWidthClass="max-w-md"
+        >
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3.5">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                New Session Name
+              </p>
+              <p className="mt-1 text-sm font-extrabold text-white">
+                {customCopyTitle}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <TactileButton
+                type="button"
+                onClick={() => setDuplicateConfirmOpen(false)}
+                className="inline-flex min-h-[44px] items-center justify-center whitespace-nowrap rounded-xl bg-white/8 px-4 py-2.5 text-xs font-bold text-slate-200 ring-1 ring-white/12 transition hover:bg-white/14"
+              >
+                Cancel
+              </TactileButton>
+              <TactileButton
+                type="button"
+                onClick={() => {
+                  setDuplicateConfirmOpen(false);
+                  duplicatePlatformSessionToUser(curated, true);
+                }}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl grad-activity px-4 py-2.5 text-xs font-extrabold text-[#07090E] shadow-lg shadow-[#00F5A0]/20"
+              >
+                <CopyPlus className="h-3.5 w-3.5 shrink-0" />
+                <span>Create Copy</span>
+              </TactileButton>
+            </div>
+          </div>
+        </GlassBottomSheet>
 
         {/* Ordered Videos Breakdown */}
         <div className="space-y-3">
@@ -2281,9 +2329,10 @@ export const Screen26SessionDetail: React.FC = () => {
         <TactileButton
           type="button"
           onClick={() => navigateTo('17_playlists')}
-          className="mt-3 rounded-xl grad-activity px-4 py-2 text-xs font-extrabold text-[#07090E]"
+          className="mt-3 inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-xl grad-activity px-3.5 py-2 text-xs font-extrabold text-[#07090E]"
         >
-          Back to Saved &amp; Sessions
+          <ArrowLeft className="h-4 w-4 shrink-0" />
+          <span>Back</span>
         </TactileButton>
       </div>
     );
@@ -2319,17 +2368,17 @@ export const Screen26SessionDetail: React.FC = () => {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-2">
         <TactileButton
           type="button"
           onClick={() => navigateTo(sessionDetailReturnScreen)}
-          className="inline-flex items-center gap-2 rounded-2xl somatra-card px-3.5 py-2 text-xs font-bold text-slate-300 hover:text-white"
+          className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl somatra-card px-3 py-2 text-xs font-bold text-slate-300 hover:text-white"
         >
-          <ArrowLeft className="h-4 w-4" />
-          {backLabel}
+          <ArrowLeft className="h-4 w-4 shrink-0" />
+          <span>Back</span>
         </TactileButton>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <TactileButton
             type="button"
             onClick={() => {
@@ -2342,14 +2391,14 @@ export const Screen26SessionDetail: React.FC = () => {
                 setIsEditMode(true);
               }
             }}
-            className={`inline-flex items-center gap-1.5 rounded-2xl px-4 py-2 text-xs font-extrabold transition ${
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl px-3.5 py-2 text-xs font-extrabold transition ${
               isEditMode
                 ? 'bg-[#00F5A0]/20 text-[#00F5A0] ring-1 ring-[#00F5A0]/40'
                 : 'bg-white/8 text-white ring-1 ring-white/12 hover:bg-white/14'
             }`}
           >
-            {isEditMode ? <Check className="h-3.5 w-3.5" /> : <Edit3 className="h-3.5 w-3.5" />}
-            {isEditMode ? 'Done Editing' : 'Edit Session'}
+            {isEditMode ? <Check className="h-3.5 w-3.5 shrink-0" /> : <Edit3 className="h-3.5 w-3.5 shrink-0" />}
+            <span>{isEditMode ? 'Done' : 'Edit Session'}</span>
           </TactileButton>
 
           {isEditMode && !userPlaylist.isFavorites && (
@@ -2359,10 +2408,10 @@ export const Screen26SessionDetail: React.FC = () => {
                 deletePlaylist(userPlaylist.id);
                 navigateTo('17_playlists');
               }}
-              className="inline-flex items-center gap-1.5 rounded-2xl bg-rose-500/18 px-3.5 py-2 text-xs font-bold text-rose-300 ring-1 ring-rose-500/35 hover:bg-rose-500/28"
+              className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl bg-rose-500/18 px-3 py-2 text-xs font-bold text-rose-300 ring-1 ring-rose-500/35 hover:bg-rose-500/28"
             >
-              <Trash2 className="h-3.5 w-3.5" />
-              Delete
+              <Trash2 className="h-3.5 w-3.5 shrink-0" />
+              <span>Delete</span>
             </TactileButton>
           )}
         </div>
@@ -2436,10 +2485,10 @@ export const Screen26SessionDetail: React.FC = () => {
               <TactileButton
                 type="button"
                 onClick={() => startSessionQueue(playlistVideos, userPlaylist.name, 0)}
-                className="inline-flex items-center gap-2 rounded-2xl grad-activity px-5 py-3 text-xs font-extrabold uppercase tracking-wider text-[#07090E] shadow-lg shadow-[#00F5A0]/20"
+                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-2xl grad-activity px-5 py-2.5 text-xs font-extrabold uppercase tracking-wider text-[#07090E] shadow-lg shadow-[#00F5A0]/20"
               >
-                <Play className="h-4 w-4 fill-current" />
-                Play Session
+                <Play className="h-4 w-4 shrink-0 fill-current" />
+                <span>Play</span>
               </TactileButton>
             )}
           </div>

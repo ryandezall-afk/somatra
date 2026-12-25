@@ -103,6 +103,33 @@ export function deriveEffortFromHrZone(zone: 1 | 2 | 3 | 4 | 5): {
   }
 }
 
+export function deriveEffortLevelFromRpe(rpe: number): WorkoutEffortLevel {
+  const clean = Math.max(1, Math.min(10, Math.round(rpe)));
+  if (clean <= 3) return 'Easy';
+  if (clean <= 6) return 'Moderate';
+  if (clean <= 8) return 'Hard';
+  return 'Max';
+}
+
+/**
+ * Monotonic RPE 1–10 calorie burn multiplier used when no live HR sensor is connected.
+ * Anchored around RPE 5–6 (~1.0x): RPE 1 = 0.70x, RPE 3 = 0.82x, RPE 5 = 0.94x,
+ * RPE 6 = 1.00x, RPE 8 = 1.12x, RPE 10 = 1.24x.
+ */
+export function getRpeCalorieMultiplier(rpe: number): number {
+  const clean = Math.max(1, Math.min(10, Math.round(rpe)));
+  return Number((0.7 + (clean - 1) * 0.06).toFixed(2));
+}
+
+/**
+ * Session-RPE Training Load (Foster method): duration (minutes) × RPE (1–10).
+ */
+export function computeTrainingLoad(durationSec: number, rpe: number): number {
+  const safeMinutes = Math.max(0, durationSec) / 60;
+  const cleanRpe = Math.max(1, Math.min(10, Math.round(rpe)));
+  return Math.round(safeMinutes * cleanRpe);
+}
+
 /**
  * Computes real HR zone percentages summing to 100% from recorded BPM samples.
  * Returns null when no wearable HR samples exist (real-data-first guarantee).

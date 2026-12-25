@@ -77,7 +77,7 @@ import {
 const FLOW5_TABS: Array<{ id: ScreenId; label: string }> = [
   { id: '19_profile_wearables', label: 'Profile & Wearables' },
   { id: '18_challenges', label: 'Challenges' },
-  { id: '20_settings_pro', label: 'Server & Pro' },
+  { id: '20_settings_pro', label: import.meta.env.DEV ? 'Server & Pro' : 'Settings & Pro' },
 ];
 
 const Flow5SubNav: React.FC = () => {
@@ -209,11 +209,10 @@ export const Screen17Playlists: React.FC = () => {
           <TactileButton
             type="button"
             onClick={() => navigateTo('06_explore')}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl somatra-card px-3.5 py-2 text-xs font-bold text-slate-300 hover:text-white"
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl somatra-card px-3 py-2 text-xs font-bold text-slate-300 hover:text-white"
           >
-            <ArrowLeft className="h-4 w-4" />
-            <span className="hidden sm:inline">Back to Workouts</span>
-            <span className="sm:hidden">Back</span>
+            <ArrowLeft className="h-4 w-4 shrink-0" />
+            <span>Back</span>
           </TactileButton>
           <div>
             <span className="text-[11px] font-bold uppercase tracking-widest text-[#00F5A0]">
@@ -1300,15 +1299,17 @@ export const Screen20SettingsPro: React.FC = () => {
         <TactileButton
           type="button"
           onClick={() => navigateTo('19_profile_wearables')}
-          className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/10"
+          className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-2xl somatra-card px-3 py-2 text-xs font-bold text-slate-300 hover:text-white"
         >
-          <ArrowLeft className="h-4 w-4" />
-          Back
+          <ArrowLeft className="h-4 w-4 shrink-0" />
+          <span>Back</span>
         </TactileButton>
         <div>
           <h1 className="text-xl font-extrabold text-white sm:text-2xl">Settings</h1>
           <p className="text-xs text-slate-400">
-            Wearables, goals, privacy &amp; server preferences
+            {import.meta.env.DEV
+              ? 'Wearables, goals, privacy & server preferences'
+              : 'Wearables, goals & privacy preferences'}
           </p>
         </div>
       </div>
@@ -1489,39 +1490,41 @@ export const Screen20SettingsPro: React.FC = () => {
         )}
       </div>
 
-      {/* Custom Server / Self-Hosted Mode */}
-      <div className="rounded-3xl border border-white/10 bg-[#11141B] p-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/8 text-white">
-              {isSelfHosted ? <Server className="h-5 w-5" /> : <Cloud className="h-5 w-5" />}
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-sm font-extrabold text-white">
-                  {isSelfHosted ? 'Self-Hosted Server Active' : 'Official Power of Simple Cloud'}
-                </h3>
-                <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-300">
-                  {isSelfHosted ? 'Self-Hosted' : 'Cloud'}
-                </span>
+      {/* Custom Server / Self-Hosted Mode (DEV only for v1 Play Store launch) */}
+      {import.meta.env.DEV && (
+        <div className="rounded-3xl border border-white/10 bg-[#11141B] p-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/8 text-white">
+                {isSelfHosted ? <Server className="h-5 w-5" /> : <Cloud className="h-5 w-5" />}
               </div>
-              <p className="mt-1 text-xs text-slate-400">
-                {isSelfHosted
-                  ? `Connected to ${customServerConfig.customSupabaseUrl}`
-                  : 'Point Somatra to your own Supabase instance anytime.'}
-              </p>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-extrabold text-white">
+                    {isSelfHosted ? 'Self-Hosted Server Active' : 'Official Power of Simple Cloud'}
+                  </h3>
+                  <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-300">
+                    {isSelfHosted ? 'Self-Hosted' : 'Cloud'}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-slate-400">
+                  {isSelfHosted
+                    ? `Connected to ${customServerConfig.customSupabaseUrl}`
+                    : 'Point Somatra to your own Supabase instance anytime.'}
+                </p>
+              </div>
             </div>
-          </div>
 
-          <TactileButton
-            type="button"
-            onClick={() => setCustomServerSheetOpen(true)}
-            className="min-h-[42px] rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-[#0A0C10]"
-          >
-            Configure Server
-          </TactileButton>
+            <TactileButton
+              type="button"
+              onClick={() => setCustomServerSheetOpen(true)}
+              className="min-h-[42px] rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-[#0A0C10]"
+            >
+              Configure Server
+            </TactileButton>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Somatra Pro Card */}
       <div className="rounded-3xl border border-white/10 bg-[#11141B] p-5">
@@ -1532,7 +1535,7 @@ export const Screen20SettingsPro: React.FC = () => {
               {isPro ? 'Somatra Pro Active' : 'Somatra Pro'}
             </div>
             <h2 className="text-base font-extrabold text-white">
-              {entitlement.reason === 'self_hosted_bypass'
+              {import.meta.env.DEV && entitlement.reason === 'self_hosted_bypass'
                 ? 'Unlocked via Self-Hosted Server'
                 : isPro
                   ? 'Full Biometrics & Live Telemetry Unlocked'
@@ -1545,7 +1548,7 @@ export const Screen20SettingsPro: React.FC = () => {
             </p>
           </div>
 
-          {entitlement.reason === 'self_hosted_bypass' ? (
+          {import.meta.env.DEV && entitlement.reason === 'self_hosted_bypass' ? (
             <div className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3.5 py-2 text-xs font-bold text-white">
               <ShieldCheck className="h-4 w-4 text-[#EF233C]" />
               Self-Host Bypass Active
