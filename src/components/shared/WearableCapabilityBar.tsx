@@ -11,6 +11,7 @@ import {
 import { useSomatra } from '../../state/SomatraContext';
 import {
   countUnlockedCapabilities,
+  getWearableProviderMeta,
   SENSOR_CAPABILITY_LABELS,
   WEARABLE_PROVIDER_ORDER,
   WEARABLE_PROVIDERS_CATALOG,
@@ -28,7 +29,7 @@ export const WearableCapabilitySwitcher: React.FC<{ compact?: boolean }> = ({
 }) => {
   const { activeWearableId, setActiveWearableId } = useSomatra();
   const [matrixOpen, setMatrixOpen] = useState(false);
-  const activeMeta = WEARABLE_PROVIDERS_CATALOG[activeWearableId];
+  const activeMeta = getWearableProviderMeta(activeWearableId);
   const counts = countUnlockedCapabilities(activeWearableId);
 
   return (

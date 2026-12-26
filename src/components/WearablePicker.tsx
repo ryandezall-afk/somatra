@@ -8,6 +8,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useSomatra } from '../state/SomatraContext';
+import { getNativeHealthPlatformCopy } from '../lib/platform';
 import { TactileButton } from './motion/MotionPrimitives';
 
 export type RealIntegrationId = 'health_connect' | 'ble_hr';
@@ -53,6 +54,7 @@ export const WearablePicker: React.FC<WearablePickerProps> = ({
   } = useSomatra();
 
   const [bleBusy, setBleBusy] = useState(false);
+  const healthCopy = getNativeHealthPlatformCopy();
 
   const isHealthConnectLinked = isDemoMode ? hasTelemetry : isWearableConnected;
   const isBleLiveConnected = bleHrState.status === 'connected';
@@ -61,7 +63,7 @@ export const WearablePicker: React.FC<WearablePickerProps> = ({
 
   const handleConnectHealthConnect = () => {
     connectWearable('health_connect');
-    onConnected?.('health_connect', 'Google Health Connect');
+    onConnected?.('health_connect', healthCopy.fullName);
   };
 
   const handleSyncHealthConnect = async () => {
@@ -117,9 +119,9 @@ export const WearablePicker: React.FC<WearablePickerProps> = ({
                 )}
               </div>
 
-              <h3 className="mt-2 text-base font-extrabold text-white">Google Health Connect</h3>
+              <h3 className="mt-2 text-base font-extrabold text-white">{healthCopy.fullName}</h3>
               <p className="mt-0.5 text-xs leading-relaxed text-slate-300">
-                Syncs Pixel Watch, Samsung Galaxy Watch, Fitbit, Garmin, Oura &amp; more
+                {healthCopy.description}
               </p>
             </div>
           </div>
@@ -127,9 +129,7 @@ export const WearablePicker: React.FC<WearablePickerProps> = ({
 
         <div className="mt-3 flex items-start gap-2 rounded-xl border border-white/[0.06] bg-[#0A0C10]/70 px-3 py-2.5 text-[11px] leading-relaxed text-slate-400">
           <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
-          <span>
-            Make sure Health Connect sync is turned on in your watch&apos;s companion app.
-          </span>
+          <span>{healthCopy.companionTip}</span>
         </div>
 
         {healthConnectStatusMessage && (
@@ -167,7 +167,7 @@ export const WearablePicker: React.FC<WearablePickerProps> = ({
               onClick={handleConnectHealthConnect}
               className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#EF233C] px-4 py-2 text-xs font-extrabold text-white shadow-md shadow-[#EF233C]/25 transition hover:bg-[#DC1D34] disabled:opacity-60"
             >
-              {healthConnectSyncing ? 'Connecting…' : 'Connect Health Connect'}
+              {healthConnectSyncing ? 'Connecting…' : `Connect ${healthCopy.shortName}`}
             </TactileButton>
           )}
         </div>

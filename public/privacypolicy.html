@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Somatra — Health Connect Privacy Policy</title>
+    <title>Somatra — Health Data &amp; Privacy Policy</title>
     <style>
       body {
         margin: 0;
@@ -36,26 +36,48 @@
     <main>
       <h1>Somatra — Health Data &amp; Privacy Policy</h1>
       <p>
-        Somatra uses Android Health Connect strictly to read wearable fitness and health telemetry
-        that you explicitly authorize so you can view unified sleep, recovery, vitals, and workout
-        insights inside the app.
+        Somatra uses Apple Health (HealthKit on iOS) and Android Health Connect strictly to read
+        wearable fitness and health telemetry that you explicitly authorize so you can view unified
+        sleep, recovery, vitals, and workout insights inside the app.
       </p>
       <h2>Data We Read</h2>
       <ul>
         <li>Sleep sessions and sleep stages (Awake, Light/Core, Deep, REM)</li>
-        <li>Heart rate, heart rate variability (HRV), blood oxygen (SpO2), and respiratory rate</li>
-        <li>Daily steps, exercise sessions, and calories burned</li>
+        <li>Heart rate, resting heart rate, heart rate variability (HRV), blood oxygen (SpO2), respiratory rate, and VO2 Max</li>
+        <li>Daily steps, workouts / exercise sessions, and calories burned</li>
       </ul>
-      <h2>How Your Data Is Stored</h2>
+      <h2>How Your Data Is Stored &amp; Protected</h2>
       <p>
-        Synced telemetry is stored only in your authenticated Somatra account (either Official Cloud
-        or your own self-hosted Supabase server) protected by Row Level Security. Somatra never
-        sells health data or shares it with third-party advertisers.
+        Synced telemetry is stored only in your authenticated Somatra account protected by Row Level
+        Security. Somatra never sells health data, never uses Apple Health or Health Connect data
+        for advertising or marketing, and never shares personal health records with data brokers.
       </p>
-      <h2>Revoking Access</h2>
+      <h2>Subscriptions &amp; Payments</h2>
       <p>
-        You can revoke Health Connect permissions at any time in Android Settings &rarr; Health
-        Connect &rarr; App permissions &rarr; Somatra.
+        Somatra Pro subscriptions are processed through the Apple App Store (StoreKit) or Google
+        Play via RevenueCat. Payment details are handled exclusively by Apple or Google; Somatra
+        receives only anonymized subscription status and expiration timestamps.
+      </p>
+      <h2>Revoking Access &amp; Account Deletion</h2>
+      <ul>
+        <li>
+          <strong>iOS (Apple Health):</strong> Open Settings &rarr; Health &rarr; Data Access &amp;
+          Devices &rarr; Somatra to adjust or revoke read permissions at any time.
+        </li>
+        <li>
+          <strong>Android (Health Connect):</strong> Open Android Settings &rarr; Health Connect
+          &rarr; App permissions &rarr; Somatra.
+        </li>
+        <li>
+          <strong>Account Deletion:</strong> You can permanently delete your account and all synced
+          data anytime inside Somatra under Settings &rarr; Account &amp; Privacy &rarr; Delete
+          Account.
+        </li>
+      </ul>
+      <h2>Wellness Disclaimer</h2>
+      <p>
+        Somatra provides general fitness, sleep, and wellness insights only. It is not a medical
+        device and does not diagnose, treat, cure, or prevent any disease or medical condition.
       </p>
     </main>
   </body>

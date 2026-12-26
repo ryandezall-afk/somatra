@@ -17,6 +17,7 @@ import { useSomatra } from '../state/SomatraContext';
 import { computeHrZoneDistribution } from '../services/workoutMetrics';
 import {
   bleHrManager,
+  computeWallClockElapsedSec,
   computeZonePercentagesFromSeconds,
   createEmptyZoneSeconds,
   createLiveGpsTracker,
@@ -29,6 +30,7 @@ import {
   type LiveGpsTracker,
   type ZoneSecondsMap,
 } from '../services/liveMetricsService';
+import { getNativeHealthPlatformCopy, isNativeCapacitorApp } from '../lib/platform';
 import {
   FREESTYLE_ACTIVITIES,
   type FreestyleActivityOption,
@@ -106,6 +108,10 @@ export const TrackScreen: React.FC = () => {
   const [completedEntry, setCompletedEntry] = useState<WorkoutLogEntry | null>(null);
 
   const gpsTrackerRef = useRef<LiveGpsTracker | null>(null);
+  const startedAtMsRef = useRef<number | null>(null);
+  const totalPausedMsRef = useRef<number>(0);
+  const pausedAtMsRef = useRef<number | null>(null);
+  const lastTickAtMsRef = useRef<number | null>(null);
 
   const selectedActivity =
     FREESTYLE_ACTIVITIES.find((a) => a.id === selectedActivityId) ?? FREESTYLE_ACTIVITIES[0];
@@ -123,48 +129,138 @@ export const TrackScreen: React.FC = () => {
     gpsTrackerRef.current?.setPaused(isPaused);
   }, [isPaused]);
 
-  // Live 1-second timer & strictly real BLE HR stream (never simulated BPM)
+  const setPausedState = useCallback((nextPaused: boolean) => {
+    const now = Date.now();
+    if (nextPaused) {
+      if (pausedAtMsRef.current === null) {
+        pausedAtMsRef.current = now;
+      }
+      if (startedAtMsRef.current !== null) {
+        setElapsedSec(
+          computeWallClockElapsedSec({
+            startedAtMs: startedAtMsRef.current,
+            totalPausedMs: totalPausedMsRef.current,
+            pausedAtMs: pausedAtMsRef.current,
+            nowMs: now,
+          })
+        );
+      }
+    } else {
+      if (pausedAtMsRef.current !== null) {
+        totalPausedMsRef.current += Math.max(0, now - pausedAtMsRef.current);
+        pausedAtMsRef.current = null;
+      }
+      lastTickAtMsRef.current = now;
+    }
+    setIsPaused(nextPaused);
+  }, []);
+
+  const tickSessionFromWallClock = useCallback(
+    (nowMs: number = Date.now()) => {
+      const startedAtMs = startedAtMsRef.current;
+      if (startedAtMs === null) return;
+
+      const nextElapsed = computeWallClockElapsedSec({
+        startedAtMs,
+        totalPausedMs: totalPausedMsRef.current,
+        pausedAtMs: pausedAtMsRef.current,
+        nowMs,
+      });
+      setElapsedSec(nextElapsed);
+
+      const prevTickMs = lastTickAtMsRef.current ?? nowMs - 1000;
+      const dtSec = Math.max(0, Math.min(60, (nowMs - prevTickMs) / 1000));
+      lastTickAtMsRef.current = nowMs;
+
+      const bleSnap = bleHrManager.getState();
+      if (bleSnap.status === 'connected' && bleSnap.liveBpm !== null) {
+        const currentBpm = bleSnap.liveBpm;
+        const currentZone = bleSnap.liveZone ?? getHeartRateZone(currentBpm);
+        const zoneDeltaSec = Math.max(1, Math.round(dtSec));
+        setLiveBpm(currentBpm);
+        setLiveZone(currentZone);
+        setHrHistory((h) => [...h.slice(-599), currentBpm]);
+        setZoneSeconds((zs) => ({
+          ...zs,
+          [currentZone]: zs[currentZone] + zoneDeltaSec,
+        }));
+
+        const kcalPerSec = estimateLiveCaloriesPerSecond({
+          bpm: currentBpm,
+          kcalPerMinFallback: selectedActivity.kcalPerMin,
+        });
+        setCalories((c) => c + kcalPerSec * (dtSec > 0 ? dtSec : 1));
+      } else {
+        setLiveBpm(null);
+      }
+    },
+    [selectedActivity]
+  );
+
+  // Live wall-clock timer & strictly real BLE HR stream (never simulated BPM)
   useEffect(() => {
     if (sessionState !== 'live' || isPaused) return;
 
     const interval = globalThis.setInterval(() => {
-      setElapsedSec((prev) => {
-        const next = prev + 1;
-        const bleSnap = bleHrManager.getState();
-
-        if (bleSnap.status === 'connected' && bleSnap.liveBpm !== null) {
-          const currentBpm = bleSnap.liveBpm;
-          const currentZone = bleSnap.liveZone ?? getHeartRateZone(currentBpm);
-          setLiveBpm(currentBpm);
-          setLiveZone(currentZone);
-          setHrHistory((h) => [...h.slice(-599), currentBpm]);
-          setZoneSeconds((zs) => ({
-            ...zs,
-            [currentZone]: zs[currentZone] + 1,
-          }));
-
-          const kcalPerSec = estimateLiveCaloriesPerSecond({
-            bpm: currentBpm,
-            kcalPerMinFallback: selectedActivity.kcalPerMin,
-          });
-          setCalories((c) => c + kcalPerSec);
-        } else {
-          setLiveBpm(null);
-        }
-
-        return next;
-      });
+      tickSessionFromWallClock(Date.now());
     }, 1000);
 
-    return () => globalThis.clearInterval(interval);
-  }, [sessionState, isPaused, selectedActivity]);
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        tickSessionFromWallClock(Date.now());
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    let disposed = false;
+    let appStateHandle: { remove: () => Promise<void> } | null = null;
+
+    if (isNativeCapacitorApp()) {
+      void import('@capacitor/app')
+        .then(async ({ App }) => {
+          const handle = await App.addListener('appStateChange', ({ isActive }) => {
+            if (isActive) {
+              tickSessionFromWallClock(Date.now());
+            }
+          });
+          if (disposed) {
+            void handle.remove();
+          } else {
+            appStateHandle = handle;
+          }
+        })
+        .catch(() => {
+          // Ignore if @capacitor/app is unavailable
+        });
+    }
+
+    return () => {
+      disposed = true;
+      globalThis.clearInterval(interval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (appStateHandle) {
+        void appStateHandle.remove();
+      }
+    };
+  }, [sessionState, isPaused, tickSessionFromWallClock]);
 
   const startSessionForActivity = useCallback((activity: FreestyleActivityOption) => {
+    const now = Date.now();
     const bleSnap = bleHrManager.getState();
     const initialLive =
       bleSnap.status === 'connected' && bleSnap.liveBpm !== null
         ? { bpm: bleSnap.liveBpm, zone: bleSnap.liveZone ?? getHeartRateZone(bleSnap.liveBpm) }
         : null;
+
+    startedAtMsRef.current = now;
+    totalPausedMsRef.current = 0;
+    pausedAtMsRef.current = null;
+    lastTickAtMsRef.current = now;
 
     setElapsedSec(0);
     setCalories(0);
@@ -174,7 +270,7 @@ export const TrackScreen: React.FC = () => {
     setHcFeedback(null);
     setCompletedDistanceKm(null);
     setCompletedAvgPace(null);
-    setStartedAtIso(new Date().toISOString());
+    setStartedAtIso(new Date(now).toISOString());
     setLiveBpm(initialLive?.bpm ?? null);
     setLiveZone(initialLive?.zone ?? 1);
     setHrHistory(initialLive?.bpm ? [initialLive.bpm] : []);
@@ -230,7 +326,17 @@ export const TrackScreen: React.FC = () => {
     void gpsTrackerRef.current?.stop();
     const finalGps = gpsTrackerRef.current?.getSnapshot() ?? gpsSnapshot;
 
-    const finalDurationSec = Math.max(10, elapsedSec);
+    const now = Date.now();
+    const wallElapsedSec =
+      startedAtMsRef.current !== null
+        ? computeWallClockElapsedSec({
+            startedAtMs: startedAtMsRef.current,
+            totalPausedMs: totalPausedMsRef.current,
+            pausedAtMs: pausedAtMsRef.current,
+            nowMs: now,
+          })
+        : elapsedSec;
+    const finalDurationSec = Math.max(10, wallElapsedSec);
     const hasRealBleHr = hrHistory.length > 0;
     const finalCalories: number | null = hasRealBleHr
       ? Math.max(1, Math.round(calories))
@@ -272,6 +378,10 @@ export const TrackScreen: React.FC = () => {
     setCompletedDistanceKm(hasDistance ? finalGps.distanceKm : null);
     setCompletedAvgPace(hasDistance ? paceLabel : null);
     setCompletedEntry(logged);
+    startedAtMsRef.current = null;
+    totalPausedMsRef.current = 0;
+    pausedAtMsRef.current = null;
+    lastTickAtMsRef.current = null;
     setConfirmEndOpen(false);
     setIsPaused(false);
     setSessionState('completed');
@@ -551,7 +661,7 @@ export const TrackScreen: React.FC = () => {
             <div className="grid grid-cols-2 gap-3">
               <TactileButton
                 type="button"
-                onClick={() => setIsPaused((p) => !p)}
+                onClick={() => setPausedState(!isPaused)}
                 className="inline-flex min-h-[54px] items-center justify-center gap-2 rounded-2xl bg-white text-sm font-extrabold text-[#0A0C10]"
               >
                 {isPaused ? (
@@ -570,7 +680,7 @@ export const TrackScreen: React.FC = () => {
               <TactileButton
                 type="button"
                 onClick={() => {
-                  setIsPaused(true);
+                  setPausedState(true);
                   setConfirmEndOpen(true);
                 }}
                 className="inline-flex min-h-[54px] items-center justify-center gap-2 rounded-2xl border border-[#EF233C]/50 bg-[#EF233C]/15 text-sm font-extrabold text-[#EF233C] hover:bg-[#EF233C] hover:text-white"
@@ -587,6 +697,7 @@ export const TrackScreen: React.FC = () => {
 
   /* ── COMPLETED SUMMARY CARD ────────────────────────────────────────────── */
   if (sessionState === 'completed' && completedEntry) {
+    const healthCopy = getNativeHealthPlatformCopy();
     const liveSummary =
       lastCompletedSummary &&
       (lastCompletedSummary.id === completedEntry.id ||
@@ -604,12 +715,12 @@ export const TrackScreen: React.FC = () => {
           requestPermissionsIfNeeded: true,
         });
         if (res.foundData) {
-          setHcFeedback('Synced real watch HR & Active Calories from Health Connect!');
+          setHcFeedback(`Synced real watch HR & Active Calories from ${healthCopy.shortName}!`);
         } else if (res.error) {
           setHcFeedback(res.error);
         } else {
           setHcFeedback(
-            'Still pending — no Health Connect samples found for this workout window yet.'
+            `Still pending — no ${healthCopy.shortName} samples found for this workout window yet.`
           );
         }
       } finally {
@@ -676,7 +787,7 @@ export const TrackScreen: React.FC = () => {
                 <p className="text-xs font-bold text-amber-200">Pending watch sync</p>
                 <p className="mt-0.5 text-[11px] text-slate-300">
                   {hcFeedback ??
-                    'Re-check Health Connect once your watch finishes syncing this workout.'}
+                    `Re-check ${healthCopy.shortName} once your watch finishes syncing this workout.`}
                 </p>
               </div>
               <TactileButton
@@ -686,7 +797,7 @@ export const TrackScreen: React.FC = () => {
                 className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-extrabold text-[#0A0C10] disabled:opacity-60"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${checkingHc ? 'animate-spin' : ''}`} />
-                {checkingHc ? 'Checking…' : 'Check Health Connect'}
+                {checkingHc ? 'Checking…' : `Check ${healthCopy.shortName}`}
               </TactileButton>
             </div>
           )}

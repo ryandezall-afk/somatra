@@ -45,6 +45,32 @@ export function createEmptyZoneSeconds(): ZoneSecondsMap {
 }
 
 /**
+ * Computes accurate active elapsed seconds from wall-clock timestamps so
+ * iOS WKWebView background/lock-screen timer suspension never causes workout
+ * clocks to fall behind.
+ */
+export function computeWallClockElapsedSec(params: {
+  startedAtMs: number;
+  totalPausedMs?: number;
+  pausedAtMs?: number | null;
+  nowMs?: number;
+}): number {
+  if (!Number.isFinite(params.startedAtMs) || params.startedAtMs <= 0) {
+    return 0;
+  }
+  const now = params.nowMs ?? Date.now();
+  const effectiveEnd =
+    typeof params.pausedAtMs === 'number' && Number.isFinite(params.pausedAtMs)
+      ? params.pausedAtMs
+      : now;
+  const paused =
+    typeof params.totalPausedMs === 'number' && Number.isFinite(params.totalPausedMs)
+      ? Math.max(0, params.totalPausedMs)
+      : 0;
+  return Math.max(0, Math.floor((effectiveEnd - params.startedAtMs - paused) / 1000));
+}
+
+/**
  * Great-circle Haversine distance in meters between two WGS84 coordinates.
  */
 export function haversineDistanceMeters(
@@ -598,7 +624,7 @@ class LiveBleHeartRateManager {
     if (!navBluetooth) {
       this.updateState({
         status: 'disconnected',
-        error: 'Bluetooth HR sensors require the Android app or Chrome Web Bluetooth.',
+        error: 'Bluetooth HR sensors require the Somatra mobile app or Chrome Web Bluetooth.',
       });
       return this.getState();
     }

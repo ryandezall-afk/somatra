@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import type {
   CustomerInfo,
+  PurchasesIntroPrice,
   PurchasesPackage,
 } from '@revenuecat/purchases-capacitor';
 import {
@@ -11,6 +12,7 @@ import {
   somatraPersistentStorage,
   subscribeCustomServerChanges,
 } from '../lib/ecosystem';
+import { getNativeHealthPlatformCopy, openExternalUrl } from '../lib/platform';
 
 export type SomatraEntitlementId = 'pro';
 
@@ -76,6 +78,78 @@ export const DEFAULT_WEB_OFFERINGS: SomatraOfferingPackage[] = [
     monthlyEquivalentString: 'Flexible monthly billing · cancel anytime',
   },
 ];
+
+export const APPLE_STANDARD_EULA_URL =
+  'https://www.apple.com/legal/internet-services/itunes/dev/stdeula/';
+
+export function resolveLegalUrls(): { termsUrl: string; privacyPolicyUrl: string | null } {
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+  const customTerms = env?.VITE_TERMS_URL?.trim();
+  const customPrivacy = env?.VITE_PRIVACY_POLICY_URL?.trim();
+  return {
+    termsUrl: customTerms && /^https?:\/\//i.test(customTerms) ? customTerms : APPLE_STANDARD_EULA_URL,
+    privacyPolicyUrl: customPrivacy && /^https?:\/\//i.test(customPrivacy) ? customPrivacy : null,
+  };
+}
+
+/**
+ * Formats StoreKit / Play Billing introductory offer metadata into accurate user-facing copy.
+ * Returns `undefined` when no introductory offer exists or when the user is ineligible on iOS.
+ */
+export function formatIntroPriceCopy(
+  introPrice: PurchasesIntroPrice | null | undefined,
+  eligibilityStatus?: number | null
+): string | undefined {
+  // INTRO_ELIGIBILITY_STATUS: 1 = INELIGIBLE, 3 = NO_INTRO_OFFER_EXISTS
+  if (eligibilityStatus === 1 || eligibilityStatus === 3) {
+    return undefined;
+  }
+  if (!introPrice) return undefined;
+
+  const units = Math.max(1, Math.round(introPrice.periodNumberOfUnits || 0));
+  const rawUnit = String(introPrice.periodUnit || '').toUpperCase();
+  const unitSingular =
+    rawUnit === 'DAY'
+      ? 'day'
+      : rawUnit === 'WEEK'
+        ? 'week'
+        : rawUnit === 'MONTH'
+          ? 'month'
+          : rawUnit === 'YEAR'
+            ? 'year'
+            : '';
+
+  if (introPrice.price === 0) {
+    if (unitSingular) {
+      return `${units}-${unitSingular} free trial, cancel anytime`;
+    }
+    return 'Free trial included, cancel anytime';
+  }
+
+  if (introPrice.price > 0 && introPrice.priceString) {
+    const unitLabel = unitSingular ? `${units} ${unitSingular}${units === 1 ? '' : 's'}` : 'intro period';
+    return `Intro offer: ${introPrice.priceString} for ${unitLabel}`;
+  }
+
+  return undefined;
+}
+
+export async function openManageSubscriptions(): Promise<void> {
+  if (isNativePurchasesPlatform()) {
+    try {
+      const { Purchases } = await import('@revenuecat/purchases-capacitor');
+      const maybeShow = (Purchases as unknown as { showManageSubscriptions?: () => Promise<void> })
+        .showManageSubscriptions;
+      if (typeof maybeShow === 'function') {
+        await maybeShow();
+        return;
+      }
+    } catch {
+      // Fall back to official store subscriptions URL
+    }
+  }
+  await openExternalUrl(getNativeHealthPlatformCopy().manageSubscriptionsUrl);
+}
 
 export function resolveOfferingMetadata(
   rawMetadata?: Record<string, unknown> | null
@@ -163,6 +237,24 @@ export function clearRemoteProEntitlement(): void {
     remoteProfileProActive = false;
     notifyProListeners();
   }
+}
+
+export async function resetRevenueCatSession(): Promise<void> {
+  nativeProEntitlementActive = false;
+  remoteProfileProActive = false;
+  cachedNativePackages.clear();
+  setLocalProSubscriptionFlag(false);
+
+  if (isNativePurchasesPlatform() && revenueCatInitializedForUser !== null) {
+    revenueCatInitializedForUser = null;
+    try {
+      const { Purchases } = await import('@revenuecat/purchases-capacitor');
+      await Purchases.logOut();
+    } catch {
+      // Ignore if already anonymous or SDK not configured
+    }
+  }
+  notifyProListeners();
 }
 
 /**
@@ -300,24 +392,6 @@ export async function fetchRevenueCatOfferings(): Promise<SomatraOfferingsResult
           p.identifier.toLowerCase().includes('year')
       );
 
-    if (annualPkg) {
-      nextCache.set(annualPkg.identifier, annualPkg);
-      const priceNum = Number(annualPkg.product.price) || 59.99;
-      const monthlyEq = (priceNum / 12).toFixed(2);
-      const currencySymbol = annualPkg.product.priceString.replace(/[\d.,\s]+/g, '') || '$';
-      mapped.push({
-        identifier: annualPkg.identifier,
-        packageType: 'annual',
-        title: 'Annual Plan',
-        priceString: annualPkg.product.priceString,
-        periodLabel: '/yr',
-        monthlyEquivalentString: `${currencySymbol}${monthlyEq}/mo · billed annually`,
-        savingsBadge: metadata.annualBadge,
-        trialCopy: '7-day free trial, cancel anytime',
-        rawPackage: annualPkg,
-      });
-    }
-
     const monthlyPkg =
       current.monthly ??
       current.availablePackages.find(
@@ -326,8 +400,54 @@ export async function fetchRevenueCatOfferings(): Promise<SomatraOfferingsResult
           p.identifier.toLowerCase().includes('month')
       );
 
+    // Check StoreKit intro/trial eligibility on iOS so returning users aren't promised an ineligible trial
+    const eligibilityMap: Record<string, number | undefined> = {};
+    if (Capacitor.getPlatform() === 'ios') {
+      const productIds = [annualPkg?.product?.identifier, monthlyPkg?.product?.identifier].filter(
+        (id): id is string => Boolean(id)
+      );
+      if (productIds.length > 0) {
+        try {
+          const elig = await Purchases.checkTrialOrIntroductoryPriceEligibility({
+            productIdentifiers: productIds,
+          });
+          for (const [prodId, info] of Object.entries(elig ?? {})) {
+            eligibilityMap[prodId] = info?.status;
+          }
+        } catch {
+          // If StoreKit eligibility lookup fails, fall back cleanly to introPrice metadata
+        }
+      }
+    }
+
+    if (annualPkg) {
+      nextCache.set(annualPkg.identifier, annualPkg);
+      const priceNum = Number(annualPkg.product.price) || 59.99;
+      const monthlyEq = (priceNum / 12).toFixed(2);
+      const currencySymbol = annualPkg.product.priceString.replace(/[\d.,\s]+/g, '') || '$';
+      const trialCopy = formatIntroPriceCopy(
+        annualPkg.product.introPrice,
+        eligibilityMap[annualPkg.product.identifier]
+      );
+      mapped.push({
+        identifier: annualPkg.identifier,
+        packageType: 'annual',
+        title: 'Annual Plan',
+        priceString: annualPkg.product.priceString,
+        periodLabel: '/yr',
+        monthlyEquivalentString: `${currencySymbol}${monthlyEq}/mo · billed annually`,
+        savingsBadge: metadata.annualBadge,
+        ...(trialCopy ? { trialCopy } : {}),
+        rawPackage: annualPkg,
+      });
+    }
+
     if (monthlyPkg) {
       nextCache.set(monthlyPkg.identifier, monthlyPkg);
+      const monthlyTrialCopy = formatIntroPriceCopy(
+        monthlyPkg.product.introPrice,
+        eligibilityMap[monthlyPkg.product.identifier]
+      );
       mapped.push({
         identifier: monthlyPkg.identifier,
         packageType: 'monthly',
@@ -335,6 +455,7 @@ export async function fetchRevenueCatOfferings(): Promise<SomatraOfferingsResult
         priceString: monthlyPkg.product.priceString,
         periodLabel: '/mo',
         monthlyEquivalentString: 'Flexible monthly billing · cancel anytime',
+        ...(monthlyTrialCopy ? { trialCopy: monthlyTrialCopy } : {}),
         rawPackage: monthlyPkg,
       });
     }
@@ -435,12 +556,13 @@ export async function restoreRevenueCatPurchases(): Promise<PurchaseActionResult
     const { Purchases } = await import('@revenuecat/purchases-capacitor');
     const { customerInfo } = await Purchases.restorePurchases();
     const isPro = applyNativeCustomerInfo(customerInfo);
+    const storeAccountName = getNativeHealthPlatformCopy().storeAccountName;
     return {
       success: isPro,
       isPro,
       message: isPro
         ? 'Somatra Pro subscription restored!'
-        : 'No active Somatra Pro subscription found on this Google account.',
+        : `No active Somatra Pro subscription found on this ${storeAccountName}.`,
     };
   } catch (err) {
     return {

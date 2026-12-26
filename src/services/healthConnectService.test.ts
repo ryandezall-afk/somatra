@@ -4,9 +4,14 @@ import test from 'node:test';
 import type { HealthPlugin, HealthSample } from '@capgo/capacitor-health';
 import {
   _setHealthPluginLoaderForTests,
+  buildSleepSessionsFromSamples,
   buildWorkoutHealthConnectWindow,
   computeWorkoutWindowTelemetry,
   getHealthPlugin,
+  HEALTH_CONNECT_READ_TYPES,
+  HEALTH_HR_SAMPLE_LIMIT,
+  HEALTH_SLEEP_SAMPLE_LIMIT,
+  WORKOUT_HR_WINDOW_SAMPLE_LIMIT,
   WORKOUT_SYNC_BUFFER_MS,
 } from './healthConnectService';
 
@@ -142,4 +147,113 @@ test('Live workout screens and SomatraContext never call simulateLiveWorkoutBpm'
       `Live workout code must never simulate fake HR in ${fileUrl.pathname}`
     );
   }
+});
+
+test('buildSleepSessionsFromSamples excludes overlapping Apple Watch inBed samples when stage samples exist', () => {
+  const sleepSamples: HealthSample[] = [
+    // Overlapping Apple Health inBed sample spanning the full 8h night
+    {
+      dataType: 'sleep',
+      value: 480,
+      unit: 'minute',
+      startDate: '2026-12-26T05:00:00.000Z',
+      endDate: '2026-12-26T13:00:00.000Z',
+      sleepState: 'inBed',
+      stages: [
+        {
+          startDate: '2026-12-26T05:00:00.000Z',
+          endDate: '2026-12-26T13:00:00.000Z',
+          stage: 'inBed',
+          durationMinutes: 480,
+        },
+      ],
+    },
+    // Individual Apple Watch sleep stage samples (total asleep = 440 min, awake = 20 min)
+    {
+      dataType: 'sleep',
+      value: 240,
+      unit: 'minute',
+      startDate: '2026-12-26T05:10:00.000Z',
+      endDate: '2026-12-26T09:10:00.000Z',
+      sleepState: 'light',
+      stages: [
+        {
+          startDate: '2026-12-26T05:10:00.000Z',
+          endDate: '2026-12-26T09:10:00.000Z',
+          stage: 'light',
+          durationMinutes: 240,
+        },
+      ],
+    },
+    {
+      dataType: 'sleep',
+      value: 90,
+      unit: 'minute',
+      startDate: '2026-12-26T09:10:00.000Z',
+      endDate: '2026-12-26T10:40:00.000Z',
+      sleepState: 'deep',
+      stages: [
+        {
+          startDate: '2026-12-26T09:10:00.000Z',
+          endDate: '2026-12-26T10:40:00.000Z',
+          stage: 'deep',
+          durationMinutes: 90,
+        },
+      ],
+    },
+    {
+      dataType: 'sleep',
+      value: 110,
+      unit: 'minute',
+      startDate: '2026-12-26T10:40:00.000Z',
+      endDate: '2026-12-26T12:30:00.000Z',
+      sleepState: 'rem',
+      stages: [
+        {
+          startDate: '2026-12-26T10:40:00.000Z',
+          endDate: '2026-12-26T12:30:00.000Z',
+          stage: 'rem',
+          durationMinutes: 110,
+        },
+      ],
+    },
+    {
+      dataType: 'sleep',
+      value: 20,
+      unit: 'minute',
+      startDate: '2026-12-26T12:30:00.000Z',
+      endDate: '2026-12-26T12:50:00.000Z',
+      sleepState: 'awake',
+      stages: [
+        {
+          startDate: '2026-12-26T12:30:00.000Z',
+          endDate: '2026-12-26T12:50:00.000Z',
+          stage: 'awake',
+          durationMinutes: 20,
+        },
+      ],
+    },
+  ];
+
+  const sessions = buildSleepSessionsFromSamples(sleepSamples, [], [], [], []);
+  const keys = Object.keys(sessions);
+  assert.equal(keys.length, 1);
+  const night = sessions[keys[0]];
+  assert.equal(night.totalDurationMin, 440);
+  assert.deepEqual(night.stageTotalsMin, { Awake: 20, Core: 240, Deep: 90, REM: 110 });
+  assert.equal(night.efficiencyPct, Math.round((440 / 480) * 100));
+
+  // Fallback: iPhone-only inBed night with no granular stage samples still yields duration
+  const inBedOnly = buildSleepSessionsFromSamples([sleepSamples[0]], [], [], [], []);
+  const fallbackNight = inBedOnly[Object.keys(inBedOnly)[0]];
+  assert.equal(fallbackNight.totalDurationMin, 480);
+  assert.equal(fallbackNight.stageTotalsMin.Core, 480);
+});
+
+test('HealthKit/Health Connect read types and sample limits cover Apple Watch 7-day cadence', () => {
+  assert.ok(HEALTH_CONNECT_READ_TYPES.includes('restingHeartRate'));
+  assert.ok(HEALTH_CONNECT_READ_TYPES.includes('vo2Max'));
+  assert.ok(HEALTH_SLEEP_SAMPLE_LIMIT >= 2000);
+  assert.ok(HEALTH_HR_SAMPLE_LIMIT >= 10000);
+  assert.ok(WORKOUT_HR_WINDOW_SAMPLE_LIMIT >= 3000);
 });

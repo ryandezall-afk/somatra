@@ -7,6 +7,7 @@ import type {
   WearableProviderId,
   WearableProviderMeta,
 } from '../types/somatra';
+import { getNativeHealthPlatformCopy } from '../lib/platform';
 
 export interface WearableProvider {
   readonly id: WearableProviderId;
@@ -86,21 +87,22 @@ export const WEARABLE_PROVIDER_ORDER: WearableProviderId[] = [
   'basic_band',
 ];
 
-export const WEARABLE_PROVIDERS_CATALOG: Record<WearableProviderId, WearableProviderMeta> = {
-  health_connect: {
+function buildHealthPlatformMeta(forceIos?: boolean): WearableProviderMeta {
+  const copy = getNativeHealthPlatformCopy(forceIos);
+  return {
     id: 'health_connect',
-    name: 'Google Health Connect',
-    displayName: 'Google Health Connect',
-    shortName: 'Health Connect',
+    name: copy.fullName,
+    displayName: copy.fullName,
+    shortName: copy.shortName,
     category: 'watches',
     badge: 'Recommended · Daily Health & Sleep',
-    description: 'Syncs Pixel Watch, Samsung Galaxy Watch, Fitbit, Garmin, Oura & more',
+    description: copy.description,
     highlights: ['Daily Sleep & Stages', 'HRV, RHR & SpO2', 'Steps & Workouts'],
-    bridgeLabel: 'Google Health Connect',
-    connectedViaLabel: 'Synced via Google Health Connect',
+    bridgeLabel: copy.fullName,
+    connectedViaLabel: `Synced via ${copy.fullName}`,
     batteryPct: 100,
     lastSyncedLabel: 'Just now',
-    firmware: 'Health Connect API',
+    firmware: copy.isIos ? 'Apple HealthKit API' : 'Health Connect API',
     accentHex: '#EF233C',
     capabilities: {
       continuousHr: true,
@@ -115,7 +117,21 @@ export const WEARABLE_PROVIDERS_CATALOG: Record<WearableProviderId, WearableProv
       breathingDisturbances: true,
       stepsAndCalories: true,
     },
-  },
+  };
+}
+
+export function getWearableProviderMeta(
+  id: WearableProviderId,
+  forceIos?: boolean
+): WearableProviderMeta {
+  if (id === 'health_connect') {
+    return buildHealthPlatformMeta(forceIos);
+  }
+  return WEARABLE_PROVIDERS_CATALOG[id];
+}
+
+export const WEARABLE_PROVIDERS_CATALOG: Record<WearableProviderId, WearableProviderMeta> = {
+  health_connect: buildHealthPlatformMeta(),
   ble_hr: {
     id: 'ble_hr',
     name: 'Bluetooth Heart Rate Monitor (BLE)',
@@ -581,7 +597,7 @@ const BASE_VITALS_BY_PROVIDER: Record<WearableProviderId, HealthVitalsSnapshot> 
     vo2Max: 50.4,
     respiratoryRate: 14.1,
     stressEdaScore: 82,
-    ecgStatus: 'Health Connect',
+    ecgStatus: getNativeHealthPlatformCopy().shortName,
     hrvTrend7d: [60, 63, 62, 66, 67, 68, 70],
   },
   ble_hr: {

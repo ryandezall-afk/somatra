@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  computeWallClockElapsedSec,
   computeZonePercentagesFromSeconds,
   createLiveGpsTracker,
   estimateLiveCaloriesPerSecond,
@@ -73,4 +74,33 @@ test('haversineDistanceMeters, HR zones, and live calorie estimation produce acc
   const kcalFallback = estimateLiveCaloriesPerSecond({ bpm: null, kcalPerMinFallback: 10 });
   assert.ok(kcalHr > 0.12 && kcalHr < 0.35);
   assert.equal(Number(kcalFallback.toFixed(4)), Number((10 / 60).toFixed(4)));
+});
+
+test('computeWallClockElapsedSec remains accurate across pauses and background suspension', () => {
+  const start = 1_700_000_000_000;
+  // Active for 5 minutes (even if JS interval suspended on iOS lock screen)
+  assert.equal(
+    computeWallClockElapsedSec({ startedAtMs: start, totalPausedMs: 0, pausedAtMs: null, nowMs: start + 300_000 }),
+    300
+  );
+  // Paused at 2:00, checked 10 minutes later — elapsed stays frozen at 120s
+  assert.equal(
+    computeWallClockElapsedSec({
+      startedAtMs: start,
+      totalPausedMs: 0,
+      pausedAtMs: start + 120_000,
+      nowMs: start + 720_000,
+    }),
+    120
+  );
+  // Resumed after 90s pause, checked at 5:00 wall time — active time = 300 - 90 = 210s
+  assert.equal(
+    computeWallClockElapsedSec({
+      startedAtMs: start,
+      totalPausedMs: 90_000,
+      pausedAtMs: null,
+      nowMs: start + 300_000,
+    }),
+    210
+  );
 });

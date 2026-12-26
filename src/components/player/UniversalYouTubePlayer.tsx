@@ -61,6 +61,18 @@ export function enforceIframeFullBleed(
   if (iframe.getAttribute('height') !== '100%') {
     iframe.setAttribute('height', '100%');
   }
+  if (iframe.getAttribute('referrerpolicy') !== 'strict-origin-when-cross-origin') {
+    iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+  }
+  if (iframe.getAttribute('playsinline') !== '1') {
+    iframe.setAttribute('playsinline', '1');
+  }
+  if (!iframe.getAttribute('allow')) {
+    iframe.setAttribute(
+      'allow',
+      'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share'
+    );
+  }
 
   for (const [prop, value] of FULL_BLEED_IFRAME_STYLES) {
     if (typeof iframe.style.setProperty === 'function') {
@@ -687,8 +699,10 @@ export const UniversalYouTubePlayer = forwardRef<
   const [ytReady, setYtReady] = useState(false);
   const [ytApiFailed, setYtApiFailed] = useState(false);
 
+  // Omit `origin` under non-HTTP Capacitor schemes (`capacitor://localhost` on iOS)
+  // because YouTube's IFrame postMessage check rejects custom URL schemes.
   const origin =
-    typeof window !== 'undefined' && window.location.origin.startsWith('http')
+    typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin)
       ? window.location.origin
       : undefined;
 

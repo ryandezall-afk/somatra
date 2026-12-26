@@ -394,6 +394,11 @@ export interface ActiveWorkoutSession {
   sessionId?: string;
   sessionName?: string;
   startedAtMs: number;
+  totalPausedMs?: number;
+  pausedAtMs?: number | null;
+  videoStartedAtMs?: number;
+  videoTotalPausedMs?: number;
+  lastTickAtMs?: number;
   elapsedSec: number;
   videoElapsedSec: number;
   isPlaying: boolean;

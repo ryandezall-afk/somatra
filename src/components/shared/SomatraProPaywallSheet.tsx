@@ -15,38 +15,42 @@ import {
 import { useSomatra } from '../../state/SomatraContext';
 import {
   isNativePurchasesPlatform,
+  resolveLegalUrls,
   setLocalProSubscriptionFlag,
 } from '../../services/entitlement';
+import { getNativeHealthPlatformCopy, openExternalUrl } from '../../lib/platform';
 import { SomatraLogo } from '../SomatraLogo';
 import { SOMATRA_SPRING, TactileButton } from '../motion/MotionPrimitives';
 
-const PRO_HIGHLIGHTS = [
-  {
-    icon: Sparkles,
-    title: 'AI Morning Readiness Brief',
-    desc: 'Once-a-day coaching summary, daily plan & muscle-recovery workout picks',
-  },
-  {
-    icon: Moon,
-    title: 'Sleep Stages & Diagnostics',
-    desc: 'Hypnogram, Sleep Debt, Circadian Consistency & Overnight Alerts',
-  },
-  {
-    icon: Activity,
-    title: 'Full Wearable Sync',
-    desc: 'Automatic 7-day Health Connect sync (HRV, SpO2, Respiratory Rate)',
-  },
-  {
-    icon: Bluetooth,
-    title: 'Live BLE Heart Rate & Zones',
-    desc: 'Real-time BPM, Z1–Z5 zones & +30% Intensity XP Multiplier',
-  },
-  {
-    icon: BarChart3,
-    title: 'Unlimited Analytics',
-    desc: 'Full training load & recovery history across every workout',
-  },
-];
+function buildProHighlights(healthPlatformShortName: string) {
+  return [
+    {
+      icon: Sparkles,
+      title: 'AI Morning Readiness Brief',
+      desc: 'Once-a-day coaching summary, daily plan & muscle-recovery workout picks',
+    },
+    {
+      icon: Moon,
+      title: 'Sleep Stages & Diagnostics',
+      desc: 'Hypnogram, Sleep Debt, Circadian Consistency & Overnight Alerts',
+    },
+    {
+      icon: Activity,
+      title: 'Full Wearable Sync',
+      desc: `Automatic 7-day ${healthPlatformShortName} sync (HRV, SpO2, Respiratory Rate)`,
+    },
+    {
+      icon: Bluetooth,
+      title: 'Live BLE Heart Rate & Zones',
+      desc: 'Real-time BPM, Z1–Z5 zones & +30% Intensity XP Multiplier',
+    },
+    {
+      icon: BarChart3,
+      title: 'Unlimited Analytics',
+      desc: 'Full training load & recovery history across every workout',
+    },
+  ];
+}
 
 export const SomatraProPaywallSheet: React.FC = () => {
   const {
@@ -68,6 +72,11 @@ export const SomatraProPaywallSheet: React.FC = () => {
   const [purchasing, setPurchasing] = useState<boolean>(false);
   const [restoring, setRestoring] = useState<boolean>(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [privacySheetOpen, setPrivacySheetOpen] = useState<boolean>(false);
+
+  const healthCopy = getNativeHealthPlatformCopy();
+  const proHighlights = buildProHighlights(healthCopy.shortName);
+  const legalUrls = resolveLegalUrls();
 
   useEffect(() => {
     if (proPaywallOpen) {
@@ -75,6 +84,7 @@ export const SomatraProPaywallSheet: React.FC = () => {
       setStatusMsg(null);
       setPurchasing(false);
       setRestoring(false);
+      setPrivacySheetOpen(false);
     }
   }, [proPaywallOpen, annualDefault]);
 
@@ -194,7 +204,7 @@ export const SomatraProPaywallSheet: React.FC = () => {
 
               {/* Value Breakdown */}
               <div className="space-y-2.5 rounded-2xl border border-white/8 bg-[#11141B]/90 p-3.5">
-                {PRO_HIGHLIGHTS.map((item) => {
+                {proHighlights.map((item) => {
                   const Icon = item.icon;
                   return (
                     <div key={item.title} className="flex items-start gap-3">
@@ -307,9 +317,19 @@ export const SomatraProPaywallSheet: React.FC = () => {
                     Unlock Pro (Local Dev)
                   </button>
                 )}
+
+                {/* App Store Guideline 3.1.2 Auto-Renewal Disclosure */}
+                <p className="pt-1 text-center text-[10px] leading-relaxed text-slate-400">
+                  {selectedPlan
+                    ? `${selectedPlan.title} (${selectedPlan.priceString}${selectedPlan.periodLabel}). `
+                    : ''}
+                  {healthCopy.isIos
+                    ? 'Payment will be charged to your Apple Account at confirmation of purchase (or at the end of any eligible free trial). Subscription automatically renews unless canceled at least 24 hours before the end of the current period. Manage or cancel anytime in your Apple Account Settings.'
+                    : 'Payment is billed through your store account at confirmation of purchase (or after any eligible free trial). Subscription automatically renews unless canceled at least 24 hours before the end of the current period. Manage or cancel anytime in your store subscription settings.'}
+                </p>
               </div>
 
-              {/* Footer: Restore Purchases + Terms + Privacy Policy */}
+              {/* Footer: Restore Purchases + Terms (EULA) + Privacy Policy */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/8 pt-3 text-[11px] text-slate-400">
                 <button
                   type="button"
@@ -326,25 +346,60 @@ export const SomatraProPaywallSheet: React.FC = () => {
                 </button>
 
                 <div className="flex items-center gap-3">
-                  <a
-                    href="/privacypolicy.html"
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  <button
+                    type="button"
+                    onClick={() => void openExternalUrl(legalUrls.termsUrl)}
                     className="underline-offset-2 transition hover:text-white hover:underline"
                   >
-                    Terms
-                  </a>
+                    Terms of Use (EULA)
+                  </button>
                   <span aria-hidden="true">·</span>
-                  <a
-                    href="/privacypolicy.html"
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (legalUrls.privacyPolicyUrl) {
+                        void openExternalUrl(legalUrls.privacyPolicyUrl);
+                      } else if (!isNative) {
+                        void openExternalUrl('/privacypolicy.html');
+                      } else {
+                        setPrivacySheetOpen((open) => !open);
+                      }
+                    }}
                     className="underline-offset-2 transition hover:text-white hover:underline"
                   >
                     Privacy Policy
-                  </a>
+                  </button>
                 </div>
               </div>
+
+              {privacySheetOpen && (
+                <div className="space-y-2 rounded-2xl border border-white/10 bg-[#11141B] p-3.5 text-[11px] leading-relaxed text-slate-300">
+                  <div className="flex items-center justify-between">
+                    <p className="font-bold text-white">Health Data &amp; Privacy Summary</p>
+                    <button
+                      type="button"
+                      onClick={() => setPrivacySheetOpen(false)}
+                      className="text-[10px] font-bold text-slate-400 hover:text-white"
+                    >
+                      Hide
+                    </button>
+                  </div>
+                  <p>
+                    Somatra reads only the {healthCopy.fullName} metrics you explicitly authorize
+                    (sleep, heart rate, HRV, SpO2, respiratory rate, VO2 Max, steps, and workouts)
+                    to generate recovery and training insights. Health data is never sold or used
+                    for advertising.
+                  </p>
+                  <p className="text-slate-400">
+                    Manage permissions anytime in{' '}
+                    {healthCopy.isIos
+                      ? 'iOS Settings → Health → Data Access & Devices → Somatra'
+                      : 'Android Settings → Health Connect → App permissions → Somatra'}
+                    , or permanently delete your account under Somatra Settings → Account &amp;
+                    Privacy.
+                  </p>
+                </div>
+              )}
             </div>
           </motion.div>
         </div>

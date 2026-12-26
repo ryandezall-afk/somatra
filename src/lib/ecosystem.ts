@@ -34,6 +34,7 @@ import {
 } from '@pos/ecosystem-core';
 
 import { nativeFetch } from './nativeFetch';
+import { isNativeCapacitorApp } from './platform';
 
 export const CUSTOM_SUPABASE_STORAGE_KEY = 'somatra.custom_supabase.v1';
 export const SOMATRA_AUTH_STORAGE_KEY = 'pos.ecosystem.supabase.auth.v1';
@@ -64,10 +65,61 @@ export function isProductionCloudLocked(): boolean {
   return Boolean(import.meta.env && !import.meta.env.DEV);
 }
 
+function mirrorAuthStorageToNativePreferences(
+  key: string,
+  action: 'set' | 'remove',
+  value?: string
+): void {
+  if (key !== SOMATRA_AUTH_STORAGE_KEY || !isNativeCapacitorApp()) return;
+  void import('@capacitor/preferences')
+    .then(({ Preferences }) => {
+      if (action === 'set' && typeof value === 'string') {
+        return Preferences.set({ key, value });
+      }
+      return Preferences.remove({ key });
+    })
+    .catch(() => {
+      // Ignore if @capacitor/preferences is unavailable
+    });
+}
+
+/**
+ * Hydrates `SOMATRA_AUTH_STORAGE_KEY` from native `@capacitor/preferences` (`UserDefaults`
+ * on iOS / `SharedPreferences` on Android) into memory & `localStorage` BEFORE Supabase
+ * initializes, so iOS WKWebView `localStorage` eviction never signs users out unexpectedly.
+ */
+export async function hydrateNativeAuthStorage(): Promise<void> {
+  if (!isNativeCapacitorApp()) return;
+  try {
+    const { Preferences } = await import('@capacitor/preferences');
+    const { value } = await Preferences.get({ key: SOMATRA_AUTH_STORAGE_KEY });
+    if (typeof value === 'string' && value.length > 0) {
+      fallbackMemory.set(SOMATRA_AUTH_STORAGE_KEY, value);
+      try {
+        if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+          globalThis.localStorage.setItem(SOMATRA_AUTH_STORAGE_KEY, value);
+        }
+      } catch {
+        // ignore restricted WebView localStorage writes
+      }
+      return;
+    }
+
+    // Migrate any existing localStorage auth token into native Preferences once
+    const existingLocal = readRawStorage(SOMATRA_AUTH_STORAGE_KEY);
+    if (existingLocal) {
+      await Preferences.set({ key: SOMATRA_AUTH_STORAGE_KEY, value: existingLocal });
+    }
+  } catch {
+    // Fall back cleanly to localStorage / memory storage
+  }
+}
+
 function readRawStorage(key: string): string | null {
   try {
     if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
-      return globalThis.localStorage.getItem(key);
+      const localVal = globalThis.localStorage.getItem(key);
+      if (localVal !== null) return localVal;
     }
   } catch {
     // Restricted WebView or Node test context
@@ -84,6 +136,7 @@ function writeRawStorage(key: string, value: string): void {
   } catch {
     // Fall back to in-memory map
   }
+  mirrorAuthStorageToNativePreferences(key, 'set', value);
 }
 
 function removeRawStorage(key: string): void {
@@ -95,6 +148,7 @@ function removeRawStorage(key: string): void {
   } catch {
     // ignore
   }
+  mirrorAuthStorageToNativePreferences(key, 'remove');
 }
 
 export const somatraPersistentStorage: EcosystemStorageAdapter = {

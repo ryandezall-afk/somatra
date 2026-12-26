@@ -1,4 +1,5 @@
 import { getEcosystemClient, type Session } from '../lib/ecosystem';
+import { getNativeHealthPlatformCopy } from '../lib/platform';
 import type { FitnessGoalId, ScreenId, WearableProviderId } from '../types/somatra';
 import { WEARABLE_PROVIDERS_CATALOG } from './wearableAdapter';
 
@@ -519,22 +520,24 @@ export function formatActiveIntegrationsSyncBanner(params: {
   bleDeviceName?: string | null;
   nowMs?: number;
 }): string {
+  const healthLabel = getNativeHealthPlatformCopy().shortName;
+
   if (params.isDemoMode) {
-    return 'Demo Mode · Synced with Health Connect · Just now';
+    return `Demo Mode · Synced with ${healthLabel} · Just now`;
   }
 
   const relativeTime = formatRelativeSyncTime(params.healthConnectLastSyncedAt, params.nowMs);
 
   if (params.healthConnectConnected && params.bleConnected) {
     return relativeTime
-      ? `Synced with Health Connect + BLE HR · ${relativeTime}`
-      : 'Connected to Health Connect + BLE HR';
+      ? `Synced with ${healthLabel} + BLE HR · ${relativeTime}`
+      : `Connected to ${healthLabel} + BLE HR`;
   }
 
   if (params.healthConnectConnected) {
     return relativeTime
-      ? `Synced with Health Connect · ${relativeTime}`
-      : 'Connected to Health Connect';
+      ? `Synced with ${healthLabel} · ${relativeTime}`
+      : `Connected to ${healthLabel}`;
   }
 
   if (params.bleConnected) {

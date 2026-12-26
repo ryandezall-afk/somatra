@@ -33,6 +33,7 @@ import {
   type FormattedAuthError,
 } from '../lib/ecosystem';
 import { useSomatra } from '../state/SomatraContext';
+import { getNativeHealthPlatformCopy } from '../lib/platform';
 import { resolveOnboardingWearableSkipState } from '../services/userStatePersistence';
 import type { FitnessGoalId } from '../types/somatra';
 import { WearablePicker } from '../components/WearablePicker';
@@ -589,6 +590,7 @@ export const Screen03Pairing: React.FC = () => {
     navigateTo,
   } = useSomatra();
 
+  const healthCopy = getNativeHealthPlatformCopy();
   const hasAnyLinked =
     isWearableConnected || bleHrState.status === 'connected' || isBleSavedConnected;
 
@@ -621,7 +623,7 @@ export const Screen03Pairing: React.FC = () => {
             Connect your health &amp; sensors
           </h1>
           <p className="mt-1.5 text-sm leading-relaxed text-slate-400">
-            Link Google Health Connect for daily sleep &amp; biometrics, a Bluetooth HR monitor for
+            Link {healthCopy.fullName} for daily sleep &amp; biometrics, a Bluetooth HR monitor for
             live workout BPM, or both at once.
           </p>
         </div>
@@ -657,20 +659,21 @@ export const Screen04Baseline: React.FC = () => {
     navigateTo,
   } = useSomatra();
   const [sleepGoalHours, setSleepGoalHours] = useState(8);
+  const healthCopy = getNativeHealthPlatformCopy();
   const isBleLinked = bleHrState.status === 'connected' || isBleSavedConnected;
   const connectedLabel =
     isWearableConnected && isBleLinked
-      ? 'Health Connect + BLE HR'
+      ? `${healthCopy.shortName} + BLE HR`
       : isWearableConnected
-        ? 'Google Health Connect'
+        ? healthCopy.fullName
         : isBleLinked
           ? bleHrState.deviceName ?? bleSavedDeviceName ?? 'Bluetooth HR Monitor (BLE)'
           : null;
   const connectedViaLabel =
     isWearableConnected && isBleLinked
-      ? 'Google Health Connect & Bluetooth LE (0x180D)'
+      ? `${healthCopy.fullName} & Bluetooth LE (0x180D)`
       : isWearableConnected
-        ? 'Synced via Google Health Connect'
+        ? `Synced via ${healthCopy.fullName}`
         : isBleLinked
           ? 'Connected via Bluetooth LE (0x180D)'
           : null;
@@ -694,7 +697,7 @@ export const Screen04Baseline: React.FC = () => {
                 <span className="font-semibold text-white">{connectedLabel}</span>.
               </>
             ) : (
-              'Set your personal sleep target and preferences. You can connect Health Connect or a BLE sensor anytime in Settings.'
+              `Set your personal sleep target and preferences. You can connect ${healthCopy.shortName} or a BLE sensor anytime in Settings.`
             )}
           </p>
         </div>
@@ -729,7 +732,7 @@ export const Screen04Baseline: React.FC = () => {
           <p className="mt-1 max-w-[240px] text-xs leading-relaxed text-slate-400">
             {connectedLabel
               ? 'Learns your RHR & HRV baseline over your first 3–5 nights.'
-              : 'Log workouts and sleep right away. Connect Health Connect or a BLE strap anytime in Settings.'}
+              : `Log workouts and sleep right away. Connect ${healthCopy.shortName} or a BLE strap anytime in Settings.`}
           </p>
           {connectedViaLabel && (
             <p className="mt-2 text-[11px] font-medium text-slate-500">{connectedViaLabel}</p>
@@ -743,7 +746,7 @@ export const Screen04Baseline: React.FC = () => {
               <p className="text-xs font-semibold text-white">Resting HR &amp; HRV Baselines</p>
               <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
                 {connectedLabel
-                  ? 'Auto-calibrates from synced Health Connect history or over your first 3–5 days of wear.'
+                  ? `Auto-calibrates from synced ${healthCopy.shortName} history or over your first 3–5 days of wear.`
                   : 'Auto-calibrates once you pair a wearable—using synced Health history or your first 3–5 days of wear.'}
               </p>
             </div>
@@ -821,33 +824,35 @@ export const Screen04Baseline: React.FC = () => {
                   </span>
                 </button>
 
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={morningBriefPreferences.notifyWhenReady}
-                  onClick={() =>
-                    updateMorningBriefPreferences({
-                      notifyWhenReady: !morningBriefPreferences.notifyWhenReady,
-                    })
-                  }
-                  className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#0A0C10]/70 px-3 py-2 text-left transition hover:border-white/15"
-                >
-                  <span className="inline-flex min-w-0 items-center gap-2 text-xs font-semibold text-slate-200">
-                    <Bell className="h-3.5 w-3.5 shrink-0 text-[#EF233C]" />
-                    <span className="leading-snug">Notify when brief is ready</span>
-                  </span>
-                  <span
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 ${
-                      morningBriefPreferences.notifyWhenReady ? 'bg-[#EF233C]' : 'bg-[#1E2430]'
-                    }`}
+                {!healthCopy.isIos && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={morningBriefPreferences.notifyWhenReady}
+                    onClick={() =>
+                      updateMorningBriefPreferences({
+                        notifyWhenReady: !morningBriefPreferences.notifyWhenReady,
+                      })
+                    }
+                    className="flex min-h-[44px] w-full items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#0A0C10]/70 px-3 py-2 text-left transition hover:border-white/15"
                   >
+                    <span className="inline-flex min-w-0 items-center gap-2 text-xs font-semibold text-slate-200">
+                      <Bell className="h-3.5 w-3.5 shrink-0 text-[#EF233C]" />
+                      <span className="leading-snug">Notify when brief is ready</span>
+                    </span>
                     <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
-                        morningBriefPreferences.notifyWhenReady ? 'translate-x-6' : 'translate-x-1'
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 ${
+                        morningBriefPreferences.notifyWhenReady ? 'bg-[#EF233C]' : 'bg-[#1E2430]'
                       }`}
-                    />
-                  </span>
-                </button>
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                          morningBriefPreferences.notifyWhenReady ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                )}
               </div>
             ) : (
               <div className="pt-0.5">

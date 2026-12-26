@@ -26,6 +26,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useSomatra } from '../state/SomatraContext';
+import { getNativeHealthPlatformCopy } from '../lib/platform';
 import { useEntitlement } from '../services/entitlement';
 import { SENSOR_CAPABILITY_LABELS } from '../services/wearableAdapter';
 import { formatDurationLabel, getLocalDateKey } from '../services/youtubeCatalog';
@@ -1965,9 +1966,10 @@ export const UnifiedHealthScreen: React.FC = () => {
     syncHealthConnect,
   } = useSomatra();
   const [sleepLogSheetOpen, setSleepLogSheetOpen] = useState(false);
+  const healthCopy = getNativeHealthPlatformCopy();
 
   const lastSyncedLabel = useMemo(() => {
-    if (healthConnectSyncing) return 'Syncing Health Connect...';
+    if (healthConnectSyncing) return `Syncing ${healthCopy.shortName}...`;
     if (!healthConnectLastSyncedAt) return null;
     const diffMin = Math.max(
       0,
@@ -1979,7 +1981,7 @@ export const UnifiedHealthScreen: React.FC = () => {
     const diffHr = Math.round(diffMin / 60);
     if (diffHr < 24) return `Last synced ${diffHr}h ago`;
     return `Last synced ${Math.round(diffHr / 24)}d ago`;
-  }, [healthConnectSyncing, healthConnectLastSyncedAt]);
+  }, [healthConnectSyncing, healthConnectLastSyncedAt, healthCopy.shortName]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;

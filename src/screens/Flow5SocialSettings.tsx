@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   Bell,
   Bluetooth,
@@ -16,6 +17,7 @@ import {
   Download,
   Flame,
   ListPlus,
+  Loader2,
   LogOut,
   Play,
   Plus,
@@ -27,6 +29,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Trophy,
   UserMinus,
   UserPlus,
@@ -42,13 +45,20 @@ import {
 import { useSomatra } from '../state/SomatraContext';
 import {
   isNativePurchasesPlatform,
+  openManageSubscriptions,
+  resolveLegalUrls,
   setLocalProSubscriptionFlag,
   useEntitlementDetails,
 } from '../services/entitlement';
 import {
+  getNativeHealthPlatformCopy,
+  isNativeCapacitorApp,
+  openExternalUrl,
+} from '../lib/platform';
+import {
   formatRelativeSyncTime,
 } from '../services/userStatePersistence';
-import { WEARABLE_PROVIDERS_CATALOG } from '../services/wearableAdapter';
+import { getWearableProviderMeta } from '../services/wearableAdapter';
 import { formatDurationLabel } from '../services/youtubeCatalog';
 import type {
   FitnessGoalId,
@@ -1209,10 +1219,13 @@ export const Screen20SettingsPro: React.FC = () => {
     openProPaywall,
     navigateTo,
     signOutAccount,
+    deleteAccount,
   } = useSomatra();
 
   const entitlement = useEntitlementDetails('pro');
   const isSelfHosted = isSelfHostedCustomServerActive();
+  const healthCopy = getNativeHealthPlatformCopy();
+  const legalUrls = resolveLegalUrls();
 
   const [qrResult, setQrResult] = useState<QrSignInSessionResult | null>(null);
   const [qrError, setQrError] = useState<string | null>(null);
@@ -1220,6 +1233,26 @@ export const Screen20SettingsPro: React.FC = () => {
   const [wearableSetupOpen, setWearableSetupOpen] = useState(false);
   const [wearableConnectedNotice, setWearableConnectedNotice] = useState<string | null>(null);
   const [manualSyncFeedback, setManualSyncFeedback] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [privacySheetOpen, setPrivacySheetOpen] = useState(false);
+
+  const handleConfirmDeleteAccount = async () => {
+    if (deletingAccount) return;
+    setDeletingAccount(true);
+    setDeleteError(null);
+    try {
+      const res = await deleteAccount();
+      if (res.ok) {
+        setDeleteConfirmOpen(false);
+      } else {
+        setDeleteError(res.error ?? 'Unable to delete your account right now.');
+      }
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
 
   const isBleLiveConnected = bleHrState.status === 'connected';
   const isBleLinked = isBleLiveConnected || isBleSavedConnected;
@@ -1244,23 +1277,56 @@ export const Screen20SettingsPro: React.FC = () => {
     return isDemoMode ? 'Synced just now' : 'Ready to sync';
   }, [healthConnectLastSyncedAt, isDemoMode]);
 
-  const handleExportJson = () => {
+  const handleExportJson = async () => {
+    const fileName = `somatra-health-export-${new Date().toISOString().slice(0, 10)}.json`;
     const payload = {
       exportedAt: new Date().toISOString(),
       app: 'Somatra',
-      activeWearable: WEARABLE_PROVIDERS_CATALOG[activeWearableId],
+      activeWearable: getWearableProviderMeta(activeWearableId),
       workoutLogs,
       sleepTelemetry,
       vitalsTelemetry,
       dailyWellness,
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    const jsonText = JSON.stringify(payload, null, 2);
+
+    if (isNativeCapacitorApp()) {
+      try {
+        const [{ Filesystem, Directory, Encoding }, { Share }] = await Promise.all([
+          import('@capacitor/filesystem'),
+          import('@capacitor/share'),
+        ]);
+        const written = await Filesystem.writeFile({
+          path: fileName,
+          data: jsonText,
+          directory: Directory.Cache,
+          encoding: Encoding.UTF8,
+        });
+        await Share.share({
+          title: 'Somatra Health Export',
+          text: 'Your exported Somatra health & workout archive.',
+          url: written.uri,
+          dialogTitle: 'Export Somatra Health Data',
+        });
+        setExportedMsg('Prepared health & workout JSON archive for sharing.');
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (/cancel/i.test(msg)) {
+          return;
+        }
+        setExportedMsg('Unable to export archive on this device. Please try again.');
+        return;
+      }
+    }
+
+    const blob = new Blob([jsonText], {
       type: 'application/json',
     });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `somatra-health-export-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = fileName;
     a.click();
     URL.revokeObjectURL(url);
     setExportedMsg('Downloaded complete health & workout JSON archive.');
@@ -1338,7 +1404,7 @@ export const Screen20SettingsPro: React.FC = () => {
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <h3 className="truncate text-sm font-bold text-white">
-                          Google Health Connect
+                          {healthCopy.fullName}
                         </h3>
                         <span className="inline-flex items-center gap-1 rounded-full bg-[#00F5A0]/15 px-2 py-0.5 text-[10px] font-bold text-[#00F5A0] ring-1 ring-[#00F5A0]/30">
                           <span className="h-1.5 w-1.5 rounded-full bg-[#00F5A0]" />
@@ -1450,8 +1516,8 @@ export const Screen20SettingsPro: React.FC = () => {
               <Watch className="h-4 w-4" />
             </div>
             <p className="text-xs leading-relaxed text-slate-400">
-              No integration linked — tap <strong className="text-white">+</strong> to connect
-              Google Health Connect or a Bluetooth HR monitor.
+              No integration linked — tap <strong className="text-white">+</strong> to connect{' '}
+              {healthCopy.fullName} or a Bluetooth HR monitor.
             </p>
           </div>
         )}
@@ -1468,7 +1534,7 @@ export const Screen20SettingsPro: React.FC = () => {
         open={wearableSetupOpen}
         onClose={() => setWearableSetupOpen(false)}
         title="Connect Health & Sensors"
-        subtitle="Link Google Health Connect, a Bluetooth HR monitor, or both at the same time"
+        subtitle={`Link ${healthCopy.fullName}, a Bluetooth HR monitor, or both at the same time`}
         maxWidthClass="max-w-xl"
         bodyScrollMode="custom"
       >
@@ -1575,38 +1641,40 @@ export const Screen20SettingsPro: React.FC = () => {
               </span>
             </button>
 
-            <button
-              type="button"
-              role="switch"
-              aria-checked={morningBriefPreferences.notifyWhenReady}
-              onClick={() =>
-                updateMorningBriefPreferences({
-                  notifyWhenReady: !morningBriefPreferences.notifyWhenReady,
-                })
-              }
-              className="flex min-h-[52px] w-full items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-[#0A0C10]/75 px-4 py-3 text-left transition hover:border-white/15"
-            >
-              <div className="min-w-0">
-                <p className="inline-flex items-center gap-1.5 text-xs font-bold text-white sm:text-sm">
-                  <Bell className="h-3.5 w-3.5 shrink-0 text-slate-300" />
-                  Notify when brief is ready
-                </p>
-                <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
-                  Opt in to receive a notification once your morning brief finishes generating.
-                </p>
-              </div>
-              <span
-                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 ${
-                  morningBriefPreferences.notifyWhenReady ? 'bg-[#EF233C]' : 'bg-[#1E2430]'
-                }`}
+            {!healthCopy.isIos && (
+              <button
+                type="button"
+                role="switch"
+                aria-checked={morningBriefPreferences.notifyWhenReady}
+                onClick={() =>
+                  updateMorningBriefPreferences({
+                    notifyWhenReady: !morningBriefPreferences.notifyWhenReady,
+                  })
+                }
+                className="flex min-h-[52px] w-full items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-[#0A0C10]/75 px-4 py-3 text-left transition hover:border-white/15"
               >
+                <div className="min-w-0">
+                  <p className="inline-flex items-center gap-1.5 text-xs font-bold text-white sm:text-sm">
+                    <Bell className="h-3.5 w-3.5 shrink-0 text-slate-300" />
+                    Notify when brief is ready
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
+                    Opt in to receive a notification once your morning brief finishes generating.
+                  </p>
+                </div>
                 <span
-                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
-                    morningBriefPreferences.notifyWhenReady ? 'translate-x-6' : 'translate-x-1'
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 ${
+                    morningBriefPreferences.notifyWhenReady ? 'bg-[#EF233C]' : 'bg-[#1E2430]'
                   }`}
-                />
-              </span>
-            </button>
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                      morningBriefPreferences.notifyWhenReady ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1624,7 +1692,7 @@ export const Screen20SettingsPro: React.FC = () => {
         <div className={session ? 'grid grid-cols-3 gap-2' : 'grid grid-cols-2 gap-2'}>
           <TactileButton
             type="button"
-            onClick={handleExportJson}
+            onClick={() => void handleExportJson()}
             className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white/8 px-2 py-2.5 text-xs font-bold text-white transition hover:bg-white/14"
           >
             <Download className="h-3.5 w-3.5 shrink-0 text-slate-300" />
@@ -1680,7 +1748,101 @@ export const Screen20SettingsPro: React.FC = () => {
             <p className="text-[11px] text-slate-400">Expires at {qrResult.expiresAt}</p>
           </div>
         )}
+
+        {session && (
+          <div className="border-t border-white/8 pt-3">
+            <TactileButton
+              type="button"
+              onClick={() => {
+                setDeleteError(null);
+                setDeleteConfirmOpen(true);
+              }}
+              className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[#EF233C]/35 bg-[#EF233C]/10 px-4 py-2.5 text-xs font-bold text-[#FF6B7B] transition hover:border-[#EF233C]/60 hover:bg-[#EF233C]/18 hover:text-white"
+            >
+              <Trash2 className="h-3.5 w-3.5 shrink-0" />
+              <span>Delete Account</span>
+            </TactileButton>
+          </div>
+        )}
       </div>
+
+      {/* Permanent Account Deletion Confirmation Sheet (App Store Guideline 5.1.1(v)) */}
+      <GlassBottomSheet
+        open={deleteConfirmOpen}
+        onClose={() => {
+          if (!deletingAccount) {
+            setDeleteConfirmOpen(false);
+            setDeleteError(null);
+          }
+        }}
+        title="Delete Account Permanently?"
+        subtitle="This action cannot be undone"
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-4">
+          <div className="flex items-start gap-3 rounded-2xl border border-[#EF233C]/35 bg-[#EF233C]/10 p-4">
+            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[#EF233C]" />
+            <div className="space-y-1.5 text-xs leading-relaxed text-slate-200">
+              <p className="font-bold text-white">
+                Deleting your account permanently erases all of your Somatra data:
+              </p>
+              <ul className="list-disc space-y-1 pl-4 text-slate-300">
+                <li>Your account profile ({accountEmail ?? 'signed-in account'}) and login credentials</li>
+                <li>Synced workouts, sleep sessions, HRV &amp; vitals history, and daily briefs</li>
+                <li>Saved playlists, custom sessions, connected wearables, and league progress</li>
+              </ul>
+              <p className="pt-1 text-[11px] text-slate-400">
+                If you have an active Somatra Pro subscription, please cancel it separately in{' '}
+                {healthCopy.isIos
+                  ? 'your Apple Account subscription settings'
+                  : 'your Google Play subscription settings'}{' '}
+                to prevent future renewals.
+              </p>
+            </div>
+          </div>
+
+          {deleteError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-[#EF233C]/40 bg-[#EF233C]/15 px-3.5 py-2.5 text-xs font-medium text-rose-100"
+            >
+              {deleteError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-2.5 pt-1">
+            <TactileButton
+              type="button"
+              disabled={deletingAccount}
+              onClick={() => {
+                setDeleteConfirmOpen(false);
+                setDeleteError(null);
+              }}
+              className="min-h-[46px] rounded-xl border border-white/12 bg-white/8 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-white/14 disabled:opacity-50"
+            >
+              Cancel
+            </TactileButton>
+            <TactileButton
+              type="button"
+              disabled={deletingAccount}
+              onClick={() => void handleConfirmDeleteAccount()}
+              className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-[#EF233C] px-4 py-2.5 text-xs font-extrabold text-white shadow-lg shadow-[#EF233C]/30 transition hover:bg-[#DC1D34] disabled:opacity-60"
+            >
+              {deletingAccount ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Deleting…</span>
+                </>
+              ) : (
+                <>
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Delete Permanently</span>
+                </>
+              )}
+            </TactileButton>
+          </div>
+        </div>
+      </GlassBottomSheet>
 
       {/* Custom Server / Self-Hosted Mode (DEV only for v1 Play Store launch) */}
       {import.meta.env.DEV && (
@@ -1735,8 +1897,8 @@ export const Screen20SettingsPro: React.FC = () => {
             </h2>
             <p className="max-w-xl text-xs leading-relaxed text-slate-400">
               Guided YouTube workouts, freestyle GPS tracking, manual sleep logs, leagues &amp;
-              achievements are always free. Pro unlocks sleep stages, Health Connect sync, and live
-              BLE heart rate zones.
+              achievements are always free. Pro unlocks sleep stages, {healthCopy.shortName} sync,
+              and live BLE heart rate zones.
             </p>
           </div>
 
@@ -1747,14 +1909,13 @@ export const Screen20SettingsPro: React.FC = () => {
             </div>
           ) : isPro ? (
             <div className="flex flex-wrap items-center gap-2">
-              <a
-                href="https://play.google.com/store/account/subscriptions"
-                target="_blank"
-                rel="noopener noreferrer"
+              <TactileButton
+                type="button"
+                onClick={() => void openManageSubscriptions()}
                 className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-white/12 bg-white/8 px-4 py-2 text-xs font-bold text-white transition hover:bg-white/14"
               >
                 Manage Subscription
-              </a>
+              </TactileButton>
               {import.meta.env.DEV && !isNativePurchasesPlatform() && (
                 <TactileButton
                   type="button"
@@ -1777,6 +1938,80 @@ export const Screen20SettingsPro: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Wellness Disclaimer & Legal (App Store Guideline 1.4.1 & 3.1.2) */}
+      <div className="space-y-3 rounded-3xl border border-white/10 bg-[#11141B] p-5">
+        <div className="flex items-start gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] text-slate-300 ring-1 ring-white/10">
+            <ShieldCheck className="h-4 w-4" />
+          </div>
+          <div className="min-w-0 space-y-1">
+            <h2 className="text-sm font-extrabold text-white">Wellness Disclaimer &amp; Legal</h2>
+            <p className="text-xs leading-relaxed text-slate-400">
+              Somatra is designed strictly for general fitness, sleep, and wellness tracking.
+              Readiness scores, heart-rate zones, and recovery briefs are not medical advice and
+              must not be used to diagnose, treat, cure, or prevent any medical condition. Always
+              consult a qualified healthcare professional before making medical or training
+              decisions.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 border-t border-white/8 pt-3 text-xs text-slate-300">
+          <button
+            type="button"
+            onClick={() => void openExternalUrl(legalUrls.termsUrl)}
+            className="font-semibold underline-offset-2 transition hover:text-white hover:underline"
+          >
+            Terms of Use (EULA)
+          </button>
+          <span aria-hidden="true" className="text-slate-600">
+            ·
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              if (legalUrls.privacyPolicyUrl) {
+                void openExternalUrl(legalUrls.privacyPolicyUrl);
+              } else if (!isNativeCapacitorApp()) {
+                void openExternalUrl('/privacypolicy.html');
+              } else {
+                setPrivacySheetOpen(true);
+              }
+            }}
+            className="font-semibold underline-offset-2 transition hover:text-white hover:underline"
+          >
+            Privacy Policy
+          </button>
+        </div>
+      </div>
+
+      <GlassBottomSheet
+        open={privacySheetOpen}
+        onClose={() => setPrivacySheetOpen(false)}
+        title="Health Data & Privacy Policy"
+        subtitle={`How Somatra protects your ${healthCopy.fullName} & account data`}
+        maxWidthClass="max-w-lg"
+      >
+        <div className="space-y-3 text-xs leading-relaxed text-slate-300">
+          <p>
+            Somatra reads only the {healthCopy.fullName} metrics you explicitly authorize (sleep
+            stages, heart rate, resting heart rate, HRV, SpO2, respiratory rate, VO2 Max, steps,
+            calories, and workouts) to power recovery and training insights.
+          </p>
+          <p>
+            Synced data is stored strictly in your authenticated account protected by Row Level
+            Security. Somatra never sells health data or uses it for advertising.
+          </p>
+          <p className="text-slate-400">
+            Manage permissions anytime in{' '}
+            {healthCopy.isIos
+              ? 'iOS Settings → Health → Data Access & Devices → Somatra'
+              : 'Android Settings → Health Connect → App permissions → Somatra'}
+            , or permanently erase your account via Settings → Account &amp; Privacy → Delete
+            Account.
+          </p>
+        </div>
+      </GlassBottomSheet>
 
       {/* Launch Intro & Developer Mode (DEV only) */}
       {import.meta.env.DEV && (

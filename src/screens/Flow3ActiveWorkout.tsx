@@ -38,6 +38,7 @@ import {
   Youtube,
 } from 'lucide-react';
 import { useSomatra } from '../state/SomatraContext';
+import { getNativeHealthPlatformCopy } from '../lib/platform';
 import {
   formatClockTimer,
   formatDurationLabel,
@@ -1219,7 +1220,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                       <p className="text-xs font-bold text-white">Live Heart Rate: -- BPM</p>
                       <p className="mt-0.5 text-[11px] text-slate-400">
                         No live HR sensor connected. Pair a BLE strap for live BPM, or watch HR &amp;
-                        calories will sync via Health Connect after finishing.
+                        calories will sync via {getNativeHealthPlatformCopy().shortName} after finishing.
                       </p>
                     </div>
                     <TactileButton
@@ -1613,6 +1614,7 @@ export const Screen11PostWorkoutSummary: React.FC = () => {
     return null;
   }
 
+  const healthCopy = getNativeHealthPlatformCopy();
   const isPendingWatchSync = summary.avgHr === null || summary.caloriesBurned === null;
 
   const handleRecheckHealthConnect = async () => {
@@ -1623,12 +1625,12 @@ export const Screen11PostWorkoutSummary: React.FC = () => {
         requestPermissionsIfNeeded: true,
       });
       if (res.foundData) {
-        setHcFeedback('Synced real watch Heart Rate & Active Calories from Health Connect!');
+        setHcFeedback(`Synced real watch Heart Rate & Active Calories from ${healthCopy.shortName}!`);
       } else if (res.error) {
         setHcFeedback(res.error);
       } else {
         setHcFeedback(
-          'Still pending — no watch samples in Health Connect for this workout window yet. Try again after your watch syncs.'
+          `Still pending — no watch samples in ${healthCopy.shortName} for this workout window yet. Try again after your watch syncs.`
         );
       }
     } finally {
@@ -1730,7 +1732,7 @@ export const Screen11PostWorkoutSummary: React.FC = () => {
               <p className="text-xs font-bold text-amber-200">Pending watch sync</p>
               <p className="mt-0.5 text-[11px] leading-relaxed text-slate-300">
                 {hcFeedback ??
-                  'No watch HR or Active Calories synced to Health Connect for this workout window yet.'}
+                  `No watch HR or Active Calories synced to ${healthCopy.shortName} for this workout window yet.`}
               </p>
             </div>
             <TactileButton
@@ -1740,7 +1742,7 @@ export const Screen11PostWorkoutSummary: React.FC = () => {
               className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-extrabold text-[#0A0C10] transition hover:bg-slate-200 disabled:opacity-60"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${checkingHc ? 'animate-spin' : ''}`} />
-              {checkingHc ? 'Checking…' : 'Check Health Connect'}
+              {checkingHc ? 'Checking…' : `Check ${healthCopy.shortName}`}
             </TactileButton>
           </div>
         )}
@@ -1773,7 +1775,7 @@ export const Screen11PostWorkoutSummary: React.FC = () => {
           ) : (
             <div className="flex flex-col items-start justify-between gap-3 rounded-2xl bg-white/[0.03] p-4">
               <p className="text-xs text-slate-400">
-                Pending watch sync — once your watch syncs heart rate to Health Connect (or when
+                Pending watch sync — once your watch syncs heart rate to {healthCopy.shortName} (or when
                 using a live BLE strap), real HR zones will appear here automatically.
               </p>
               <div className="flex flex-wrap items-center gap-2">
@@ -1784,7 +1786,7 @@ export const Screen11PostWorkoutSummary: React.FC = () => {
                   className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/15 disabled:opacity-60"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${checkingHc ? 'animate-spin' : ''}`} />
-                  {checkingHc ? 'Checking…' : 'Check Health Connect'}
+                  {checkingHc ? 'Checking…' : `Check ${healthCopy.shortName}`}
                 </TactileButton>
                 <TactileButton
                   type="button"

@@ -36,12 +36,16 @@ import type {
 import {
   applyCustomSupabaseConfig,
   getCustomSupabaseConfig,
+  getEcosystemClient,
   getSession,
   handleAuthCallbackFromUrl,
+  hydrateNativeAuthStorage,
   initSomatraEcosystem,
   onAuthStateChange,
   resetToOfficialCloud,
   signOut as ecosystemSignOut,
+  SOMATRA_AUTH_STORAGE_KEY,
+  somatraPersistentStorage,
   type CustomSupabaseConfig,
   type Session,
 } from '../lib/ecosystem';
@@ -63,10 +67,12 @@ import {
 } from '../services/healthConnectService';
 import {
   bleHrManager,
+  computeWallClockElapsedSec,
   estimateLiveCaloriesPerSecond,
   getHeartRateZone,
   type BleHrState,
 } from '../services/liveMetricsService';
+import { getNativeHealthPlatformCopy, isNativeCapacitorApp } from '../lib/platform';
 import {
   buildWearableRecord,
   getLocalWearableByProvider,
@@ -82,7 +88,9 @@ import {
   DEFAULT_OFFERING_METADATA,
   DEFAULT_WEB_OFFERINGS,
   fetchRevenueCatOfferings,
+  PRO_STORAGE_KEY,
   purchaseRevenueCatPackage,
+  resetRevenueCatSession,
   restoreRevenueCatPurchases,
   syncRemoteProEntitlementFromSupabase,
   useEntitlement,
@@ -434,6 +442,7 @@ export interface SomatraContextValue {
   updateCustomServer: (config: CustomSupabaseConfig) => Promise<void>;
   switchToOfficialCloud: () => Promise<void>;
   signOutAccount: () => Promise<void>;
+  deleteAccount: () => Promise<{ ok: boolean; error?: string }>;
 
   // Onboarding
   selectedGoals: FitnessGoalId[];
@@ -1000,13 +1009,43 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [hydrateAndRouteAuthenticatedSession]
   );
 
-  // Initialize @pos/ecosystem-core on mount and hydrate auth + profile + wearables before rendering routes
+  // Initialize @pos/ecosystem-core on mount (after hydrating native Preferences auth storage)
+  // and hydrate auth + profile + wearables before rendering routes.
   useEffect(() => {
     let active = true;
-    initSomatraEcosystem();
+    let unsubscribe: (() => void) | null = null;
 
     void (async () => {
       try {
+        await hydrateNativeAuthStorage();
+        if (!active) return;
+
+        initSomatraEcosystem();
+
+        unsubscribe = onAuthStateChange((event, nextSession) => {
+          if (!active) return;
+          if (nextSession) {
+            setSession(nextSession);
+            const userId = nextSession.user.id;
+            if (hydratedUserIdRef.current !== userId) {
+              void hydrateAndRouteAuthenticatedSession(nextSession, {
+                routeOnComplete: event === 'SIGNED_IN' || event === 'INITIAL_SESSION',
+              });
+            }
+          } else {
+            setSession(null);
+            hydratedUserIdRef.current = null;
+            if (event === 'SIGNED_OUT') {
+              setHasCompletedOnboarding(false);
+              setSelectedGoals([]);
+              setIsWearableConnected(false);
+              setIsBleSavedConnected(false);
+              setBleSavedDeviceName(null);
+              setCurrentScreen('01_welcome');
+            }
+          }
+        });
+
         const callbackRes = await handleAuthCallbackFromUrl();
         const existingSession = callbackRes.session ?? (await getSession());
         if (!active) return;
@@ -1026,33 +1065,9 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     })();
 
-    const unsubscribe = onAuthStateChange((event, nextSession) => {
-      if (!active) return;
-      if (nextSession) {
-        setSession(nextSession);
-        const userId = nextSession.user.id;
-        if (hydratedUserIdRef.current !== userId) {
-          void hydrateAndRouteAuthenticatedSession(nextSession, {
-            routeOnComplete: event === 'SIGNED_IN' || event === 'INITIAL_SESSION',
-          });
-        }
-      } else {
-        setSession(null);
-        hydratedUserIdRef.current = null;
-        if (event === 'SIGNED_OUT') {
-          setHasCompletedOnboarding(false);
-          setSelectedGoals([]);
-          setIsWearableConnected(false);
-          setIsBleSavedConnected(false);
-          setBleSavedDeviceName(null);
-          setCurrentScreen('01_welcome');
-        }
-      }
-    });
-
     return () => {
       active = false;
-      unsubscribe();
+      unsubscribe?.();
     };
   }, [hydrateAndRouteAuthenticatedSession]);
 
@@ -1144,55 +1159,73 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   }, [workoutLogs, isDemoMode, createBlankDailyWellness]);
 
-  // Live Active Workout 1-second Telemetry Tick (strictly real BLE HR only — never mock/simulated BPM)
+  const tickActiveWorkoutFromWallClock = useCallback((nowMs: number = Date.now()) => {
+    setActiveWorkout((prev) => {
+      if (!prev || !prev.isPlaying || prev.isPauseOverlayOpen) return prev;
+      const nextElapsed = computeWallClockElapsedSec({
+        startedAtMs: prev.startedAtMs,
+        totalPausedMs: prev.totalPausedMs,
+        pausedAtMs: prev.pausedAtMs,
+        nowMs,
+      });
+      const nextVideoElapsed = computeWallClockElapsedSec({
+        startedAtMs: prev.videoStartedAtMs ?? prev.startedAtMs,
+        totalPausedMs: prev.videoTotalPausedMs ?? prev.totalPausedMs,
+        pausedAtMs: prev.pausedAtMs,
+        nowMs,
+      });
+      const prevTickMs = prev.lastTickAtMs ?? nowMs - 1000;
+      const dtSec = Math.max(0, Math.min(60, (nowMs - prevTickMs) / 1000));
+      const isMeditation = prev.video.category === 'Meditation';
+      const baseKcalPerSec = isMeditation
+        ? RESTING_MEDITATION_KCAL_PER_MIN / 60
+        : prev.video.estimatedCalories / Math.max(300, prev.video.durationSec);
+
+      const bleSnap = bleHrManager.getState();
+      if (bleSnap.status === 'connected' && bleSnap.liveBpm !== null) {
+        const bpm = bleSnap.liveBpm;
+        const zone = bleSnap.liveZone ?? getHeartRateZone(bpm);
+        const { level: hrEffort, rpe: hrRpe } = deriveEffortFromHrZone(zone);
+        const kcalPerSec = estimateLiveCaloriesPerSecond({
+          bpm,
+          kcalPerMinFallback: baseKcalPerSec * 60,
+        });
+        const nextAccum = prev.accumulatedCalories + kcalPerSec * (dtSec > 0 ? dtSec : 1);
+        return {
+          ...prev,
+          elapsedSec: nextElapsed,
+          videoElapsedSec: nextVideoElapsed,
+          lastTickAtMs: nowMs,
+          liveHrBpm: bpm,
+          liveZone: zone,
+          accumulatedCalories: nextAccum,
+          liveCalories: Math.round(nextAccum),
+          hrHistory: [...prev.hrHistory.slice(-599), bpm],
+          effortLevel: prev.hasUserSelectedEffort ? prev.effortLevel : hrEffort,
+          selectedRpe: prev.hasUserSelectedEffort ? prev.selectedRpe : hrRpe,
+        };
+      }
+
+      // No BLE HR sensor connected: never generate mock/simulated BPM; keep timer & playback active.
+      return {
+        ...prev,
+        elapsedSec: nextElapsed,
+        videoElapsedSec: nextVideoElapsed,
+        lastTickAtMs: nowMs,
+        liveHrBpm: null,
+        liveZone: null,
+      };
+    });
+  }, []);
+
+  // Live Active Workout Wall-Clock Telemetry Tick (strictly real BLE HR only — never mock/simulated BPM)
   useEffect(() => {
     if (!activeWorkout || !activeWorkout.isPlaying || activeWorkout.isPauseOverlayOpen) {
       return;
     }
 
     const timer = globalThis.setInterval(() => {
-      setActiveWorkout((prev) => {
-        if (!prev || !prev.isPlaying || prev.isPauseOverlayOpen) return prev;
-        const nextElapsed = prev.elapsedSec + 1;
-        const nextVideoElapsed = prev.videoElapsedSec + 1;
-        const isMeditation = prev.video.category === 'Meditation';
-        const baseKcalPerSec = isMeditation
-          ? RESTING_MEDITATION_KCAL_PER_MIN / 60
-          : prev.video.estimatedCalories / Math.max(300, prev.video.durationSec);
-
-        const bleSnap = bleHrManager.getState();
-        if (bleSnap.status === 'connected' && bleSnap.liveBpm !== null) {
-          const bpm = bleSnap.liveBpm;
-          const zone = bleSnap.liveZone ?? getHeartRateZone(bpm);
-          const { level: hrEffort, rpe: hrRpe } = deriveEffortFromHrZone(zone);
-          const kcalPerSec = estimateLiveCaloriesPerSecond({
-            bpm,
-            kcalPerMinFallback: baseKcalPerSec * 60,
-          });
-          const nextAccum = prev.accumulatedCalories + kcalPerSec;
-          return {
-            ...prev,
-            elapsedSec: nextElapsed,
-            videoElapsedSec: nextVideoElapsed,
-            liveHrBpm: bpm,
-            liveZone: zone,
-            accumulatedCalories: nextAccum,
-            liveCalories: Math.round(nextAccum),
-            hrHistory: [...prev.hrHistory.slice(-599), bpm],
-            effortLevel: prev.hasUserSelectedEffort ? prev.effortLevel : hrEffort,
-            selectedRpe: prev.hasUserSelectedEffort ? prev.selectedRpe : hrRpe,
-          };
-        }
-
-        // No BLE HR sensor connected: never generate mock/simulated BPM; keep timer & playback active.
-        return {
-          ...prev,
-          elapsedSec: nextElapsed,
-          videoElapsedSec: nextVideoElapsed,
-          liveHrBpm: null,
-          liveZone: null,
-        };
-      });
+      tickActiveWorkoutFromWallClock(Date.now());
     }, 1000);
 
     return () => globalThis.clearInterval(timer);
@@ -1200,7 +1233,35 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     activeWorkout?.isPlaying,
     activeWorkout?.isPauseOverlayOpen,
     activeWorkout?.video.id,
+    tickActiveWorkoutFromWallClock,
   ]);
+
+  // Keep the screen awake on iOS/Android while an active video workout is playing
+  useEffect(() => {
+    const shouldKeepAwake = Boolean(
+      activeWorkout && activeWorkout.isPlaying && !activeWorkout.isPauseOverlayOpen
+    );
+    if (!isNativeCapacitorApp()) return;
+
+    let cancelled = false;
+    void import('@capacitor-community/keep-awake')
+      .then(({ KeepAwake }) => {
+        if (cancelled) return;
+        return shouldKeepAwake ? KeepAwake.keepAwake() : KeepAwake.allowSleep();
+      })
+      .catch(() => {
+        // Ignore if KeepAwake plugin is unavailable
+      });
+
+    return () => {
+      cancelled = true;
+      if (shouldKeepAwake) {
+        void import('@capacitor-community/keep-awake')
+          .then(({ KeepAwake }) => KeepAwake.allowSleep())
+          .catch(() => {});
+      }
+    };
+  }, [activeWorkout?.isPlaying, activeWorkout?.isPauseOverlayOpen, Boolean(activeWorkout)]);
 
   const navigateTo = useCallback(
     (nextScreen: ScreenId) => {
@@ -1209,14 +1270,38 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         return;
       }
       if (nextScreen === '10_pause_overlay') {
+        const now = Date.now();
         setActiveWorkout((prev) =>
           prev
-            ? { ...prev, isPauseOverlayOpen: true, isPlaying: false, isMinimized: false }
+            ? {
+                ...prev,
+                elapsedSec: computeWallClockElapsedSec({
+                  startedAtMs: prev.startedAtMs,
+                  totalPausedMs: prev.totalPausedMs,
+                  pausedAtMs: prev.pausedAtMs ?? now,
+                  nowMs: now,
+                }),
+                videoElapsedSec: computeWallClockElapsedSec({
+                  startedAtMs: prev.videoStartedAtMs ?? prev.startedAtMs,
+                  totalPausedMs: prev.videoTotalPausedMs ?? prev.totalPausedMs,
+                  pausedAtMs: prev.pausedAtMs ?? now,
+                  nowMs: now,
+                }),
+                pausedAtMs: prev.pausedAtMs ?? now,
+                isPauseOverlayOpen: true,
+                isPlaying: false,
+                isMinimized: false,
+              }
             : {
                 video: selectedVideo,
                 queue: [selectedVideo],
                 queueIndex: 0,
-                startedAtMs: Date.now(),
+                startedAtMs: now - 412 * 1000,
+                totalPausedMs: 0,
+                pausedAtMs: now,
+                videoStartedAtMs: now - 412 * 1000,
+                videoTotalPausedMs: 0,
+                lastTickAtMs: now,
                 elapsedSec: 412,
                 videoElapsedSec: 412,
                 isPlaying: false,
@@ -1326,6 +1411,99 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setIsDemoMode(true);
     setCurrentScreen('01_welcome');
   }, []);
+
+  const deleteAccount = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    const supabase = getEcosystemClient();
+    const activeSession = (await getSession()) ?? session;
+    if (!supabase || !activeSession?.access_token) {
+      return {
+        ok: false,
+        error: 'You must be signed in to an active cloud account to delete it.',
+      };
+    }
+
+    try {
+      const { data, error } = await supabase.functions.invoke<{
+        deleted?: boolean;
+        error?: string;
+      }>('delete-account', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${activeSession.access_token}`,
+        },
+      });
+
+      if (error || !data?.deleted) {
+        const message =
+          data?.error ||
+          (error instanceof Error ? error.message : null) ||
+          'Unable to delete your account right now. Please try again.';
+        return { ok: false, error: message };
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Network error while deleting account. Please try again.',
+      };
+    }
+
+    // Account deleted on server — now wipe all local session, telemetry, and device caches.
+    await bleHrManager.disconnect().catch(() => {});
+    await ecosystemSignOut().catch(() => {});
+    await resetRevenueCatSession();
+
+    somatraPersistentStorage.removeItem(SOMATRA_AUTH_STORAGE_KEY);
+    somatraPersistentStorage.removeItem(PRO_STORAGE_KEY);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const keysToDelete: string[] = [];
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const key = window.localStorage.key(i);
+          if (
+            key &&
+            (key.startsWith('somatra') ||
+              key.startsWith('pos.ecosystem.') ||
+              key.startsWith('sb-'))
+          ) {
+            keysToDelete.push(key);
+          }
+        }
+        for (const key of keysToDelete) {
+          window.localStorage.removeItem(key);
+        }
+      }
+    } catch {
+      // Ignore storage cleanup errors in restricted WebViews
+    }
+
+    hydratedUserIdRef.current = null;
+    inFlightHydrationRef.current = null;
+    setSession(null);
+    setHasCompletedOnboarding(false);
+    setSelectedGoals([]);
+    setIsWearableConnected(false);
+    setIsBleSavedConnected(false);
+    setBleSavedDeviceName(null);
+    setHealthConnectLastSyncedAt(null);
+    setHealthConnectStatusMessage(null);
+    setSleepTelemetry(null);
+    setWearableSleepSessions({});
+    setManualSleepLog(null);
+    setManualSleepLogs({});
+    setVitalsTelemetry(null);
+    setDailyWellness(null);
+    setTodayDailyBrief(null);
+    setWorkoutLogs([]);
+    setActiveWorkout(null);
+    setLastCompletedSummary(null);
+    setIsDemoMode(false);
+    setCurrentScreen('01_welcome');
+
+    return { ok: true };
+  }, [session]);
 
   const toggleGoal = useCallback(
     (goal: FitnessGoalId) => {
@@ -1487,6 +1665,10 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   }, []);
 
+  const healthSyncingRef = useRef<boolean>(false);
+  healthSyncingRef.current = healthConnectSyncing;
+  const lastForegroundResyncMsRef = useRef<number>(0);
+
   const syncHealthConnect = useCallback(
     async (options?: {
       wearableProvider?: WearableProviderId;
@@ -1600,7 +1782,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
             const previous = getLocalWearableByProvider(session.user.id, 'health_connect');
             const record = buildWearableRecord({
               providerId: 'health_connect',
-              brand: 'Google Health Connect',
+              brand: getNativeHealthPlatformCopy().fullName,
               status: 'connected',
               lastSyncedAt: res.syncedAt ?? healthConnectLastSyncedAt,
               previous,
@@ -1704,6 +1886,80 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [workoutLogs, lastCompletedSummary, healthConnectAvailable, applyWorkoutWindowSync]
   );
 
+  // Resync active workout wall-clock timer & native HealthKit/Health Connect data when
+  // returning from background or lock screen (iOS WKWebView suspends JS intervals while locked).
+  useEffect(() => {
+    const handleForegroundResume = () => {
+      const now = Date.now();
+      tickActiveWorkoutFromWallClock(now);
+
+      if (
+        !isDemoMode &&
+        isWearableConnected &&
+        isNativeHealthPlatform() &&
+        !healthSyncingRef.current
+      ) {
+        const lastSyncedMs = healthConnectLastSyncedAt ? Date.parse(healthConnectLastSyncedAt) : 0;
+        const latestTouchMs = Math.max(
+          Number.isFinite(lastSyncedMs) ? lastSyncedMs : 0,
+          lastForegroundResyncMsRef.current
+        );
+        if (now - latestTouchMs >= 60_000) {
+          lastForegroundResyncMsRef.current = now;
+          void syncHealthConnect({ requestPermissionsIfNeeded: false });
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        handleForegroundResume();
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    let disposed = false;
+    let appStateHandle: { remove: () => Promise<void> } | null = null;
+
+    if (isNativeCapacitorApp()) {
+      void import('@capacitor/app')
+        .then(async ({ App }) => {
+          const handle = await App.addListener('appStateChange', ({ isActive }) => {
+            if (isActive) {
+              handleForegroundResume();
+            }
+          });
+          if (disposed) {
+            void handle.remove();
+          } else {
+            appStateHandle = handle;
+          }
+        })
+        .catch(() => {
+          // Ignore if @capacitor/app listener cannot attach
+        });
+    }
+
+    return () => {
+      disposed = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (appStateHandle) {
+        void appStateHandle.remove();
+      }
+    };
+  }, [
+    isDemoMode,
+    isWearableConnected,
+    healthConnectLastSyncedAt,
+    syncHealthConnect,
+    tickActiveWorkoutFromWallClock,
+  ]);
+
   const connectWearable = useCallback(
     (id?: WearableProviderId) => {
       const targetId: WearableProviderId = id ?? 'health_connect';
@@ -1714,7 +1970,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const previous = getLocalWearableByProvider(session.user.id, 'health_connect');
         const record = buildWearableRecord({
           providerId: 'health_connect',
-          brand: 'Google Health Connect',
+          brand: getNativeHealthPlatformCopy().fullName,
           status: 'connected',
           lastSyncedAt: healthConnectLastSyncedAt,
           previous,
@@ -1746,7 +2002,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const previous = getLocalWearableByProvider(session.user.id, 'health_connect');
       const record = buildWearableRecord({
         providerId: 'health_connect',
-        brand: 'Google Health Connect',
+        brand: getNativeHealthPlatformCopy().fullName,
         status: 'disconnected',
         lastSyncedAt: healthConnectLastSyncedAt,
         previous,
@@ -2464,13 +2720,19 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const liveBpm = bleSnap.status === 'connected' ? bleSnap.liveBpm : null;
       const liveZone =
         liveBpm !== null ? bleSnap.liveZone ?? getHeartRateZone(liveBpm) : null;
+      const now = Date.now();
       setActiveWorkout({
         video: current,
         queue: queueVideos,
         queueIndex: safeIndex,
         sessionId,
         sessionName,
-        startedAtMs: Date.now(),
+        startedAtMs: now,
+        totalPausedMs: 0,
+        pausedAtMs: null,
+        videoStartedAtMs: now,
+        videoTotalPausedMs: 0,
+        lastTickAtMs: now,
         elapsedSec: 0,
         videoElapsedSec: 0,
         isPlaying: true,
@@ -2499,16 +2761,30 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const advanceToNextInQueue = useCallback(() => {
+    const now = Date.now();
     setActiveWorkout((prev) => {
       if (!prev) return prev;
       const nextIdx = prev.queueIndex + 1;
       if (nextIdx >= prev.queue.length) return prev;
       const nextVideo = prev.queue[nextIdx];
       setSelectedVideo(nextVideo);
+      const pausedDelta = prev.pausedAtMs ? Math.max(0, now - prev.pausedAtMs) : 0;
+      const totalPausedMs = (prev.totalPausedMs ?? 0) + pausedDelta;
       return {
         ...prev,
         video: nextVideo,
         queueIndex: nextIdx,
+        totalPausedMs,
+        pausedAtMs: null,
+        videoStartedAtMs: now,
+        videoTotalPausedMs: 0,
+        lastTickAtMs: now,
+        elapsedSec: computeWallClockElapsedSec({
+          startedAtMs: prev.startedAtMs,
+          totalPausedMs,
+          pausedAtMs: null,
+          nowMs: now,
+        }),
         videoElapsedSec: 0,
         isPlaying: true,
         isPauseOverlayOpen: false,
@@ -2517,16 +2793,30 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const previousInQueue = useCallback(() => {
+    const now = Date.now();
     setActiveWorkout((prev) => {
       if (!prev) return prev;
       const prevIdx = prev.queueIndex - 1;
       if (prevIdx < 0) return prev;
       const prevVideo = prev.queue[prevIdx];
       setSelectedVideo(prevVideo);
+      const pausedDelta = prev.pausedAtMs ? Math.max(0, now - prev.pausedAtMs) : 0;
+      const totalPausedMs = (prev.totalPausedMs ?? 0) + pausedDelta;
       return {
         ...prev,
         video: prevVideo,
         queueIndex: prevIdx,
+        totalPausedMs,
+        pausedAtMs: null,
+        videoStartedAtMs: now,
+        videoTotalPausedMs: 0,
+        lastTickAtMs: now,
+        elapsedSec: computeWallClockElapsedSec({
+          startedAtMs: prev.startedAtMs,
+          totalPausedMs,
+          pausedAtMs: null,
+          nowMs: now,
+        }),
         videoElapsedSec: 0,
         isPlaying: true,
         isPauseOverlayOpen: false,
@@ -2535,14 +2825,28 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const jumpToQueueIndex = useCallback((index: number) => {
+    const now = Date.now();
     setActiveWorkout((prev) => {
       if (!prev || index < 0 || index >= prev.queue.length) return prev;
       const nextVideo = prev.queue[index];
       setSelectedVideo(nextVideo);
+      const pausedDelta = prev.pausedAtMs ? Math.max(0, now - prev.pausedAtMs) : 0;
+      const totalPausedMs = (prev.totalPausedMs ?? 0) + pausedDelta;
       return {
         ...prev,
         video: nextVideo,
         queueIndex: index,
+        totalPausedMs,
+        pausedAtMs: null,
+        videoStartedAtMs: now,
+        videoTotalPausedMs: 0,
+        lastTickAtMs: now,
+        elapsedSec: computeWallClockElapsedSec({
+          startedAtMs: prev.startedAtMs,
+          totalPausedMs,
+          pausedAtMs: null,
+          nowMs: now,
+        }),
         videoElapsedSec: 0,
         isPlaying: true,
         isPauseOverlayOpen: false,
@@ -2551,21 +2855,89 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const toggleWorkoutPlay = useCallback(() => {
-    setActiveWorkout((prev) =>
-      prev ? { ...prev, isPlaying: !prev.isPlaying, isPauseOverlayOpen: false } : prev
-    );
+    const now = Date.now();
+    setActiveWorkout((prev) => {
+      if (!prev) return prev;
+      const nextPlaying = !prev.isPlaying;
+      if (!nextPlaying) {
+        const pausedAtMs = prev.pausedAtMs ?? now;
+        return {
+          ...prev,
+          isPlaying: false,
+          isPauseOverlayOpen: false,
+          pausedAtMs,
+          elapsedSec: computeWallClockElapsedSec({
+            startedAtMs: prev.startedAtMs,
+            totalPausedMs: prev.totalPausedMs,
+            pausedAtMs,
+            nowMs: now,
+          }),
+          videoElapsedSec: computeWallClockElapsedSec({
+            startedAtMs: prev.videoStartedAtMs ?? prev.startedAtMs,
+            totalPausedMs: prev.videoTotalPausedMs ?? prev.totalPausedMs,
+            pausedAtMs,
+            nowMs: now,
+          }),
+        };
+      }
+      const pausedDelta = prev.pausedAtMs ? Math.max(0, now - prev.pausedAtMs) : 0;
+      const totalPausedMs = (prev.totalPausedMs ?? 0) + pausedDelta;
+      const videoTotalPausedMs = (prev.videoTotalPausedMs ?? prev.totalPausedMs ?? 0) + pausedDelta;
+      return {
+        ...prev,
+        isPlaying: true,
+        isPauseOverlayOpen: false,
+        totalPausedMs,
+        videoTotalPausedMs,
+        pausedAtMs: null,
+        lastTickAtMs: now,
+      };
+    });
   }, []);
 
   const openPauseOverlay = useCallback(() => {
-    setActiveWorkout((prev) =>
-      prev ? { ...prev, isPlaying: false, isPauseOverlayOpen: true } : prev
-    );
+    const now = Date.now();
+    setActiveWorkout((prev) => {
+      if (!prev) return prev;
+      const pausedAtMs = prev.pausedAtMs ?? now;
+      return {
+        ...prev,
+        isPlaying: false,
+        isPauseOverlayOpen: true,
+        pausedAtMs,
+        elapsedSec: computeWallClockElapsedSec({
+          startedAtMs: prev.startedAtMs,
+          totalPausedMs: prev.totalPausedMs,
+          pausedAtMs,
+          nowMs: now,
+        }),
+        videoElapsedSec: computeWallClockElapsedSec({
+          startedAtMs: prev.videoStartedAtMs ?? prev.startedAtMs,
+          totalPausedMs: prev.videoTotalPausedMs ?? prev.totalPausedMs,
+          pausedAtMs,
+          nowMs: now,
+        }),
+      };
+    });
   }, []);
 
   const closePauseOverlay = useCallback(() => {
-    setActiveWorkout((prev) =>
-      prev ? { ...prev, isPlaying: true, isPauseOverlayOpen: false } : prev
-    );
+    const now = Date.now();
+    setActiveWorkout((prev) => {
+      if (!prev) return prev;
+      const pausedDelta = prev.pausedAtMs ? Math.max(0, now - prev.pausedAtMs) : 0;
+      const totalPausedMs = (prev.totalPausedMs ?? 0) + pausedDelta;
+      const videoTotalPausedMs = (prev.videoTotalPausedMs ?? prev.totalPausedMs ?? 0) + pausedDelta;
+      return {
+        ...prev,
+        isPlaying: true,
+        isPauseOverlayOpen: false,
+        totalPausedMs,
+        videoTotalPausedMs,
+        pausedAtMs: null,
+        lastTickAtMs: now,
+      };
+    });
   }, []);
 
   const minimizeWorkout = useCallback(() => {
@@ -2619,6 +2991,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const restartActiveWorkout = useCallback(() => {
+    const now = Date.now();
     const bleSnap = bleHrManager.getState();
     const liveBpm = bleSnap.status === 'connected' ? bleSnap.liveBpm : null;
     const liveZone = liveBpm !== null ? bleSnap.liveZone ?? getHeartRateZone(liveBpm) : null;
@@ -2626,7 +2999,12 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
       prev
         ? {
             ...prev,
-            startedAtMs: Date.now(),
+            startedAtMs: now,
+            totalPausedMs: 0,
+            pausedAtMs: null,
+            videoStartedAtMs: now,
+            videoTotalPausedMs: 0,
+            lastTickAtMs: now,
             elapsedSec: 0,
             videoElapsedSec: 0,
             liveHrBpm: liveBpm,
@@ -2643,6 +3021,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const finishActiveWorkout = useCallback(
     (explicitRpe?: number) => {
+      const now = Date.now();
       const sessionToLog = activeWorkout;
       const targetVideo = sessionToLog?.video ?? selectedVideo;
       const primaryVideo =
@@ -2651,8 +3030,17 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
               candidate.durationSec > longest.durationSec ? candidate : longest
             , sessionToLog.queue[0])
           : targetVideo;
+      const wallElapsedSec =
+        sessionToLog && sessionToLog.startedAtMs > 0
+          ? computeWallClockElapsedSec({
+              startedAtMs: sessionToLog.startedAtMs,
+              totalPausedMs: sessionToLog.totalPausedMs,
+              pausedAtMs: sessionToLog.pausedAtMs,
+              nowMs: now,
+            })
+          : sessionToLog?.elapsedSec ?? targetVideo.durationSec;
       const durationSec = sessionToLog
-        ? Math.max(1, sessionToLog.elapsedSec)
+        ? Math.max(1, wallElapsedSec)
         : targetVideo.durationSec;
       const isMeditation = primaryVideo.category === 'Meditation';
       const finalRpe = Math.max(
@@ -3149,6 +3537,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     updateCustomServer,
     switchToOfficialCloud,
     signOutAccount,
+    deleteAccount,
     selectedGoals,
     toggleGoal,
     hasCompletedOnboarding,

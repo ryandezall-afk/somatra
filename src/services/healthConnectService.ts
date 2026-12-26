@@ -34,14 +34,23 @@ import { getLocalDateKey } from './youtubeCatalog';
 export const HEALTH_CONNECT_READ_TYPES: HealthDataType[] = [
   'sleep',
   'heartRate',
+  'restingHeartRate',
   'heartRateVariability',
   'oxygenSaturation',
   'respiratoryRate',
+  'vo2Max',
   'steps',
   'workouts',
   'calories',
   'totalCalories',
 ];
+
+export const HEALTH_SLEEP_SAMPLE_LIMIT = 2000;
+export const HEALTH_HR_SAMPLE_LIMIT = 10000;
+export const WORKOUT_HR_WINDOW_SAMPLE_LIMIT = 3000;
+
+export const IOS_HEALTHKIT_PERMISSIONS_HELP =
+  'No Apple Health data was found. On iOS, open Settings → Health → Data Access & Devices → Somatra and enable read access for Sleep, Heart Rate, HRV, and Workouts, then sync again.';
 
 export const WORKOUT_SYNC_BUFFER_MS = 2 * 60 * 1000; // ±2 minute buffer around workout window
 
@@ -218,7 +227,11 @@ export async function syncWorkoutTelemetryFromHealthConnect(params: {
         return {
           ...empty,
           available: true,
-          error: req.reason ?? 'Health Connect permissions were not granted.',
+          error:
+            req.reason ??
+            (availability.platform === 'ios'
+              ? IOS_HEALTHKIT_PERMISSIONS_HELP
+              : 'Health Connect permissions were not granted.'),
         };
       }
     }
@@ -227,13 +240,16 @@ export async function syncWorkoutTelemetryFromHealthConnect(params: {
       return {
         ...empty,
         available: true,
-        error: 'Grant Health Connect permissions to check watch workout data.',
+        error:
+          availability.platform === 'ios'
+            ? IOS_HEALTHKIT_PERMISSIONS_HELP
+            : 'Grant Health Connect permissions to check watch workout data.',
       };
     }
 
     const [hrSamples, activeCalorieSamples] = await Promise.all([
-      safeReadSamples('heartRate', window.startDate, window.endDate, 1000),
-      safeReadSamples('calories', window.startDate, window.endDate, 500),
+      safeReadSamples('heartRate', window.startDate, window.endDate, WORKOUT_HR_WINDOW_SAMPLE_LIMIT, false),
+      safeReadSamples('calories', window.startDate, window.endDate, 500, false),
     ]);
 
     const computed = computeWorkoutWindowTelemetry(hrSamples, activeCalorieSamples, window);
@@ -245,7 +261,12 @@ export async function syncWorkoutTelemetryFromHealthConnect(params: {
     return {
       ...empty,
       available: true,
-      error: err instanceof Error ? err.message : 'Unable to query Health Connect workout window.',
+      error:
+        err instanceof Error
+          ? err.message
+          : availability.platform === 'ios'
+            ? 'Unable to query Apple Health workout window.'
+            : 'Unable to query Health Connect workout window.',
     };
   }
 }
@@ -330,7 +351,7 @@ export async function checkHealthConnectAvailability(): Promise<HealthConnectAva
     return {
       available: false,
       platform: 'web',
-      reason: 'Native Health Connect is only available in the Android app.',
+      reason: 'Native Apple Health / Health Connect sync is only available in the mobile app.',
     };
   }
 
@@ -345,10 +366,16 @@ export async function checkHealthConnectAvailability(): Promise<HealthConnectAva
       reason: res.reason,
     };
   } catch (err) {
+    const platform = Capacitor.getPlatform() === 'ios' ? 'ios' : 'android';
     return {
       available: false,
-      platform: Capacitor.getPlatform() === 'ios' ? 'ios' : 'android',
-      reason: err instanceof Error ? err.message : 'Unable to check Health Connect availability.',
+      platform,
+      reason:
+        err instanceof Error
+          ? err.message
+          : platform === 'ios'
+            ? 'Unable to check Apple Health availability.'
+            : 'Unable to check Health Connect availability.',
     };
   }
 }
@@ -383,7 +410,9 @@ export async function requestHealthConnectPermissions(): Promise<HealthConnectPe
       readDenied,
       reason:
         readAuthorized.length === 0
-          ? 'No Health Connect permissions were granted.'
+          ? availability.platform === 'ios'
+            ? IOS_HEALTHKIT_PERMISSIONS_HELP
+            : 'No Health Connect permissions were granted.'
           : undefined,
     };
   } catch (err) {
@@ -392,13 +421,22 @@ export async function requestHealthConnectPermissions(): Promise<HealthConnectPe
       granted: false,
       readAuthorized: [],
       readDenied: [...HEALTH_CONNECT_READ_TYPES],
-      reason: err instanceof Error ? err.message : 'Health Connect permission request failed.',
+      reason:
+        err instanceof Error
+          ? err.message
+          : availability.platform === 'ios'
+            ? 'Apple Health permission request failed.'
+            : 'Health Connect permission request failed.',
     };
   }
 }
 
 export async function openNativeHealthConnectSettings(): Promise<boolean> {
   if (!isNativeHealthPlatform()) return false;
+  // On iOS, Health.openHealthConnectSettings() is a no-op because Apple does not allow
+  // apps to deep-link directly into HealthKit permissions; return false so callers can
+  // show IOS_HEALTHKIT_PERMISSIONS_HELP.
+  if (Capacitor.getPlatform() === 'ios') return false;
   try {
     const { plugin: Health } = await getHealthPlugin();
     await Health.openHealthConnectSettings();
@@ -510,7 +548,11 @@ function computeSleepScore(totalDurationMin: number, efficiencyPct: number, deep
   return Math.max(30, Math.min(100, Math.round(durationScore + efficiencyScore + restorativeScore)));
 }
 
-function buildSleepSessionsFromSamples(
+function isAsleepStageState(state?: SleepState): boolean {
+  return state === 'light' || state === 'deep' || state === 'rem' || state === 'asleep';
+}
+
+export function buildSleepSessionsFromSamples(
   sleepSamples: HealthSample[],
   hrSamples: HealthSample[],
   spo2Samples: HealthSample[],
@@ -540,6 +582,50 @@ function buildSleepSessionsFromSamples(
       continue;
     }
 
+    // Flatten stage segments first so we can detect overlapping Apple Watch `inBed` +
+    // granular sleep stage samples (`light` / `deep` / `rem` / `asleep`) for the same night.
+    const rawSegments: Array<{
+      startMs: number;
+      durationMin: number;
+      rawState?: SleepState;
+    }> = [];
+
+    for (const s of sorted) {
+      if (Array.isArray(s.stages) && s.stages.length > 0) {
+        for (const st of s.stages) {
+          const stStartMs = Date.parse(st.startDate);
+          if (Number.isNaN(stStartMs)) continue;
+          const durationMin = Math.max(
+            1,
+            Math.round(
+              st.durationMinutes ||
+                (Date.parse(st.endDate) - stStartMs) / 60000
+            )
+          );
+          rawSegments.push({
+            startMs: stStartMs,
+            durationMin,
+            rawState: st.stage,
+          });
+        }
+      } else {
+        const sStartMs = Date.parse(s.startDate);
+        const sEndMs = Date.parse(s.endDate);
+        if (Number.isNaN(sStartMs)) continue;
+        const durationMin = Math.max(
+          1,
+          Math.round(s.value > 0 ? s.value : (sEndMs - sStartMs) / 60000)
+        );
+        rawSegments.push({
+          startMs: sStartMs,
+          durationMin,
+          rawState: s.sleepState,
+        });
+      }
+    }
+
+    const hasStageSamples = rawSegments.some((seg) => isAsleepStageState(seg.rawState));
+
     const hypnogram: SleepStageSegment[] = [];
     const stageTotalsMin: Record<SleepStageType, number> = {
       Awake: 0,
@@ -548,56 +634,48 @@ function buildSleepSessionsFromSamples(
       Deep: 0,
     };
 
-    for (const s of sorted) {
-      if (Array.isArray(s.stages) && s.stages.length > 0) {
-        for (const st of s.stages) {
-          const stStartMs = Date.parse(st.startDate);
-          const durationMin = Math.max(
-            1,
-            Math.round(
-              st.durationMinutes ||
-                (Date.parse(st.endDate) - stStartMs) / 60000
-            )
-          );
-          const stage = mapSleepStateToSomatra(st.stage);
-          const startHourOffset = Math.max(0, (stStartMs - earliestStartMs) / 3600000);
-          hypnogram.push({ startHourOffset, durationMin, stage });
-          stageTotalsMin[stage] += durationMin;
+    let inBedTotalMin = 0;
+
+    for (const seg of rawSegments) {
+      if (seg.rawState === 'inBed') {
+        inBedTotalMin += seg.durationMin;
+        // On Apple Watch / HealthKit, `inBed` spans the entire night alongside granular
+        // sleep stages. Exclude `inBed` from stage totals & hypnogram whenever actual
+        // sleep stages exist so duration is never double-counted.
+        if (hasStageSamples) {
+          continue;
         }
-      } else {
-        const sStartMs = Date.parse(s.startDate);
-        const sEndMs = Date.parse(s.endDate);
-        const durationMin = Math.max(
-          1,
-          Math.round(s.value > 0 ? s.value : (sEndMs - sStartMs) / 60000)
-        );
-        const stage = mapSleepStateToSomatra(s.sleepState);
-        const startHourOffset = Math.max(0, (sStartMs - earliestStartMs) / 3600000);
-        hypnogram.push({ startHourOffset, durationMin, stage });
-        stageTotalsMin[stage] += durationMin;
       }
+
+      const stage = mapSleepStateToSomatra(seg.rawState);
+      const startHourOffset = Math.max(0, (seg.startMs - earliestStartMs) / 3600000);
+      hypnogram.push({ startHourOffset, durationMin: seg.durationMin, stage });
+      stageTotalsMin[stage] += seg.durationMin;
     }
 
     hypnogram.sort((a, b) => a.startHourOffset - b.startHourOffset);
 
     const asleepMin = stageTotalsMin.Core + stageTotalsMin.Deep + stageTotalsMin.REM;
-    const totalWindowMin = Math.max(
+    const rawWindowMin = Math.max(
       1,
       Math.round((latestEndMs - earliestStartMs) / 60000)
     );
-    const totalDurationMin = asleepMin > 0 ? asleepMin : totalWindowMin;
+    const totalWindowMin =
+      inBedTotalMin > 0 ? Math.max(inBedTotalMin, asleepMin + stageTotalsMin.Awake) : rawWindowMin;
+    const totalDurationMin = asleepMin > 0 ? asleepMin : rawWindowMin;
     const efficiencyPct = Math.max(
       50,
       Math.min(100, Math.round((totalDurationMin / Math.max(totalDurationMin, totalWindowMin)) * 100))
     );
 
-    // Filter overnight vitals within [earliestStartMs, latestEndMs]
+    // Filter overnight vitals within [earliestStartMs, latestEndMs] sorted chronologically
     const nightHrSamples = hrSamples
       .filter((h) => {
         const t = Date.parse(h.startDate);
         return t >= earliestStartMs && t <= latestEndMs && h.value > 25 && h.value < 220;
       })
-      .map((h) => ({ value: h.value, timestampMs: Date.parse(h.startDate) }));
+      .map((h) => ({ value: h.value, timestampMs: Date.parse(h.startDate) }))
+      .sort((a, b) => a.timestampMs - b.timestampMs);
     const nightHr = nightHrSamples.map((h) => h.value);
 
     const nightSpo2 = spo2Samples
@@ -605,6 +683,8 @@ function buildSleepSessionsFromSamples(
         const t = Date.parse(o.startDate);
         return t >= earliestStartMs && t <= latestEndMs && o.value >= 70 && o.value <= 100;
       })
+      .map((o) => ({ value: o.value, timestampMs: Date.parse(o.startDate) }))
+      .sort((a, b) => a.timestampMs - b.timestampMs)
       .map((o) => o.value);
 
     const nightHrv = hrvSamples
@@ -674,7 +754,8 @@ async function safeReadSamples(
   dataType: HealthDataType,
   startDate: string,
   endDate: string,
-  limit = 500
+  limit = 500,
+  ascending = false
 ): Promise<HealthSample[]> {
   try {
     const { plugin: Health } = await getHealthPlugin();
@@ -683,11 +764,11 @@ async function safeReadSamples(
       startDate,
       endDate,
       limit,
-      ascending: true,
+      ascending,
     });
     return res.samples ?? [];
   } catch (err) {
-    console.warn(`[HealthConnect] Failed to read ${dataType}:`, err);
+    console.warn(`[HealthSync] Failed to read ${dataType}:`, err);
     return [];
   }
 }
@@ -810,12 +891,23 @@ export async function syncHealthConnectData(options: {
       const req = await requestHealthConnectPermissions();
       authorized = req.readAuthorized;
       if (!req.granted) {
-        return emptyResult(req.reason ?? 'Health Connect permissions were not granted.', true);
+        return emptyResult(
+          req.reason ??
+            (availability.platform === 'ios'
+              ? IOS_HEALTHKIT_PERMISSIONS_HELP
+              : 'Health Connect permissions were not granted.'),
+          true
+        );
       }
     }
 
     if (authorized.length === 0) {
-      return emptyResult('Grant Health Connect permissions to sync wearable data.', true);
+      return emptyResult(
+        availability.platform === 'ios'
+          ? IOS_HEALTHKIT_PERMISSIONS_HELP
+          : 'Grant Health Connect permissions to sync wearable data.',
+        true
+      );
     }
 
     const days = Math.max(1, Math.min(30, options.days ?? 7));
@@ -824,23 +916,27 @@ export async function syncHealthConnectData(options: {
     const startIso = startDate.toISOString();
     const endIso = endDate.toISOString();
 
-    // Fetch all streams in parallel
+    // Fetch all streams in parallel (descending order ensures newest nights/workouts are never truncated)
     const [
       sleepSamples,
       hrSamples,
+      restingHrSamples,
       hrvSamples,
       spo2Samples,
       respSamples,
+      vo2MaxSamples,
       activeCalorieSamples,
       stepsByDate,
       workoutsRes,
     ] = await Promise.all([
-      safeReadSamples('sleep', startIso, endIso, 200),
-      safeReadSamples('heartRate', startIso, endIso, 1500),
-      safeReadSamples('heartRateVariability', startIso, endIso, 400),
-      safeReadSamples('oxygenSaturation', startIso, endIso, 400),
-      safeReadSamples('respiratoryRate', startIso, endIso, 400),
-      safeReadSamples('calories', startIso, endIso, 800),
+      safeReadSamples('sleep', startIso, endIso, HEALTH_SLEEP_SAMPLE_LIMIT, false),
+      safeReadSamples('heartRate', startIso, endIso, HEALTH_HR_SAMPLE_LIMIT, false),
+      safeReadSamples('restingHeartRate', startIso, endIso, 400, false),
+      safeReadSamples('heartRateVariability', startIso, endIso, 400, false),
+      safeReadSamples('oxygenSaturation', startIso, endIso, 400, false),
+      safeReadSamples('respiratoryRate', startIso, endIso, 400, false),
+      safeReadSamples('vo2Max', startIso, endIso, 200, false),
+      safeReadSamples('calories', startIso, endIso, 1500, false),
       safeQueryDailySteps(startIso, endIso),
       Health.queryWorkouts({
         startDate: startIso,
@@ -848,10 +944,28 @@ export async function syncHealthConnectData(options: {
         limit: 100,
         ascending: false,
       }).catch((err) => {
-        console.warn('[HealthConnect] Failed to query workouts:', err);
+        console.warn('[HealthSync] Failed to query workouts:', err);
         return { workouts: [] as Workout[] };
       }),
     ]);
+
+    const totalSampleCount =
+      sleepSamples.length +
+      hrSamples.length +
+      restingHrSamples.length +
+      hrvSamples.length +
+      spo2Samples.length +
+      respSamples.length +
+      vo2MaxSamples.length +
+      activeCalorieSamples.length +
+      stepsByDate.size +
+      (workoutsRes.workouts?.length ?? 0);
+
+    // Apple HealthKit hides read denial by returning empty sample arrays.
+    // Surface actionable iOS Settings guidance when an iOS sync returns zero samples.
+    if (availability.platform === 'ios' && totalSampleCount === 0) {
+      return emptyResult(IOS_HEALTHKIT_PERMISSIONS_HELP, true);
+    }
 
     // 1. Sleep sessions & stages → upsert into `fitness_sleep_sessions`
     const sleepSessions = buildSleepSessionsFromSamples(
@@ -873,9 +987,11 @@ export async function syncHealthConnectData(options: {
     // 2. Daily Vitals & Wellness → upsert into `fitness_health_vitals` & `fitness_daily_wellness`
     const dailyVitalsDates = new Set<string>();
     const hrByDate = new Map<string, number[]>();
+    const rhrByDate = new Map<string, number[]>();
     const hrvByDate = new Map<string, number[]>();
     const spo2ByDate = new Map<string, number[]>();
     const respByDate = new Map<string, number[]>();
+    const vo2ByDate = new Map<string, number[]>();
 
     for (const s of hrSamples) {
       if (s.value <= 25 || s.value >= 230) continue;
@@ -884,6 +1000,14 @@ export async function syncHealthConnectData(options: {
       const list = hrByDate.get(d) ?? [];
       list.push(s.value);
       hrByDate.set(d, list);
+    }
+    for (const s of restingHrSamples) {
+      if (s.value <= 25 || s.value >= 180) continue;
+      const d = getLocalDateKey(new Date(s.startDate));
+      dailyVitalsDates.add(d);
+      const list = rhrByDate.get(d) ?? [];
+      list.push(s.value);
+      rhrByDate.set(d, list);
     }
     for (const s of hrvSamples) {
       if (s.value <= 0) continue;
@@ -909,6 +1033,14 @@ export async function syncHealthConnectData(options: {
       list.push(s.value);
       respByDate.set(d, list);
     }
+    for (const s of vo2MaxSamples) {
+      if (s.value < 10 || s.value > 100) continue;
+      const d = getLocalDateKey(new Date(s.startDate));
+      dailyVitalsDates.add(d);
+      const list = vo2ByDate.get(d) ?? [];
+      list.push(s.value);
+      vo2ByDate.set(d, list);
+    }
     for (const d of stepsByDate.keys()) {
       dailyVitalsDates.add(d);
     }
@@ -924,21 +1056,42 @@ export async function syncHealthConnectData(options: {
 
     let latestVitals: HealthVitalsSnapshot | null = null;
     let todayWellness: DailyWellnessSnapshot | null = null;
+    let carryForwardVo2Max = 0;
     const todayKey = getLocalDateKey(endDate);
     let wellnessDays = 0;
+    const sourcePlatformLabel = availability.platform === 'ios' ? 'Apple Health' : 'Health Connect';
 
     for (const dateKey of sortedVitalsDates) {
       const dayHr = hrByDate.get(dateKey) ?? [];
+      const dayRhr = rhrByDate.get(dateKey) ?? [];
       const dayHrv = hrvByDate.get(dateKey) ?? [];
       const daySpo2 = spo2ByDate.get(dateKey) ?? [];
       const dayResp = respByDate.get(dateKey) ?? [];
+      const dayVo2 = vo2ByDate.get(dateKey) ?? [];
       const daySteps = stepsByDate.get(dateKey) ?? 0;
 
-      if (dayHr.length > 0 || dayHrv.length > 0 || daySpo2.length > 0 || dayResp.length > 0) {
+      if (dayVo2.length > 0) {
+        carryForwardVo2Max = Number(averageOf(dayVo2).toFixed(1));
+      }
+
+      if (
+        dayHr.length > 0 ||
+        dayRhr.length > 0 ||
+        dayHrv.length > 0 ||
+        daySpo2.length > 0 ||
+        dayResp.length > 0 ||
+        dayVo2.length > 0
+      ) {
         const hrvMs = dayHrv.length > 0 ? Math.round(averageOf(dayHrv)) : 0;
-        const restingHr = dayHr.length > 0 ? Math.round(Math.min(...dayHr)) : 0;
+        const restingHr =
+          dayRhr.length > 0
+            ? Math.round(averageOf(dayRhr))
+            : dayHr.length > 0
+              ? Math.round(Math.min(...dayHr))
+              : 0;
         const spo2Pct = daySpo2.length > 0 ? Number(averageOf(daySpo2).toFixed(1)) : 0;
         const respiratoryRate = dayResp.length > 0 ? Number(averageOf(dayResp).toFixed(1)) : 0;
+        const vo2Max = carryForwardVo2Max;
         const hrvBaselineMs =
           hrvTrend7d.length > 0 ? Math.round(averageOf(hrvTrend7d)) : hrvMs;
 
@@ -951,10 +1104,10 @@ export async function syncHealthConnectData(options: {
           restingHr,
           spo2Pct,
           wristTempDeltaC: 0,
-          vo2Max: 0,
+          vo2Max,
           respiratoryRate,
           stressEdaScore: 0,
-          ecgStatus: 'Health Connect',
+          ecgStatus: sourcePlatformLabel,
           hrvTrend7d: hrvTrend7d.length >= 2 ? hrvTrend7d : hrvMs > 0 ? [hrvMs] : [],
         };
 
@@ -1048,7 +1201,7 @@ export async function syncHealthConnectData(options: {
         hrZones: null,
         rpe: 6,
         wearableProvider: options.wearableProvider,
-        notes: `Synced via Health Connect${workout.sourceName ? ` (${workout.sourceName})` : ''} [${dedupKey}]`,
+        notes: `Synced via ${sourcePlatformLabel}${workout.sourceName ? ` (${workout.sourceName})` : ''} [${dedupKey}]`,
         completedAt: workout.endDate || workout.startDate,
       };
 
@@ -1085,7 +1238,11 @@ export async function syncHealthConnectData(options: {
     };
   } catch (err) {
     return emptyResult(
-      err instanceof Error ? err.message : 'Health Connect sync failed.',
+      err instanceof Error
+        ? err.message
+        : availability.platform === 'ios'
+          ? 'Apple Health sync failed.'
+          : 'Health Connect sync failed.',
       true
     );
   }

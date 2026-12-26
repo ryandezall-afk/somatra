@@ -5,9 +5,25 @@ const config: CapacitorConfig = {
   appName: 'Somatra',
   webDir: 'dist',
   backgroundColor: '#0A0C10',
+  server: {
+    allowNavigation: [
+      '*.youtube.com',
+      '*.youtube-nocookie.com',
+      '*.ytimg.com',
+      '*.googlevideo.com',
+      '*.supabase.co',
+    ],
+  },
   android: {
     backgroundColor: '#0A0C10',
     allowMixedContent: false,
+  },
+  ios: {
+    backgroundColor: '#0A0C10',
+    contentInset: 'never',
+    allowsLinkPreview: false,
+    preferredContentMode: 'mobile',
+    scrollEnabled: true,
   },
   plugins: {
     StatusBar: {
