@@ -34,6 +34,17 @@ import { getLocalDateKey, STARTER_YOUTUBE_CATALOG } from './youtubeCatalog';
 
 export type ReadinessTier = 'recovery' | 'moderate' | 'push';
 
+export function formatReadinessTierLabel(tier: ReadinessTier): string {
+  switch (tier) {
+    case 'push':
+      return 'Peak Readiness';
+    case 'moderate':
+      return 'Steady Day';
+    case 'recovery':
+      return 'Recovery Focus';
+  }
+}
+
 export type DailyBriefGateState = 'locked_pro' | 'paused' | 'awaiting_sleep' | 'ready';
 
 /**
@@ -1145,7 +1156,9 @@ function normalizeEdgeBriefResponse(
       id: matched.id,
       type: matched.type,
       title: matched.title,
-      reason: item.reason?.trim() || `Aligned with today's ${tier} readiness plan.`,
+      reason:
+        item.reason?.trim() ||
+        `Aligned with today's ${formatReadinessTierLabel(tier).toLowerCase()} plan.`,
     });
   }
 

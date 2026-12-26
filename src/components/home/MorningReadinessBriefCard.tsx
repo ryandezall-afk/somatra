@@ -39,14 +39,14 @@ const TIER_META: Record<
   }
 > = {
   push: {
-    label: 'Push Ready',
+    label: 'Peak Readiness',
     badgeClass: 'bg-[#00F5A0]/14 text-[#00F5A0] ring-1 ring-[#00F5A0]/35',
     borderAccent: 'border-[#00F5A0]/20',
     glowBg: 'from-[#00F5A0]/[0.06] via-transparent to-transparent',
     icon: Zap,
   },
   moderate: {
-    label: 'Moderate Build',
+    label: 'Steady Day',
     badgeClass: 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-400/35',
     borderAccent: 'border-amber-400/20',
     glowBg: 'from-amber-500/[0.06] via-transparent to-transparent',

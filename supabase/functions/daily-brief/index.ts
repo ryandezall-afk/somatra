@@ -160,7 +160,7 @@ const SYSTEM_PROMPT = [
   'MUSCLE-RECOVERY AWARENESS: Inspect training.recentWorkouts (workouts completed in the last 48 hours, including their body_focus and muscle_groups) alongside each catalogCandidate\'s body_focus, muscle_groups, and equipment.',
   'Avoid recommending a heavy session targeting the exact same body_focus or primary muscle_groups trained yesterday (for example, if yesterday was lower_body / legs, prioritize upper_body, core, or mobility today and explicitly mention that smart muscle-recovery split in the pick\'s reason).',
   'Return strictly valid JSON matching the requested schema with these exact requirements:',
-  '- readiness_tier: one of "recovery", "moderate", or "push".',
+  '- readiness_tier: one of "recovery", "moderate", or "push" (displayed to the user as "Recovery Focus", "Steady Day", and "Peak Readiness").',
   '- headline: punchy 4-8 word title for today.',
   '- summary: thorough 3-4 sentence analysis connecting last night\'s sleep and recovery signals to the user\'s 7-day training load, clearly explaining why today\'s intensity fits.',
   '- day_plan: object with "morning", "training", and "evening" keys. Write 1-2 practical sentences for each, explicitly referencing the user\'s circadian wind-down window (if available) or nightly sleep target, and specifying a target effort level or heart-rate zone for training.',
@@ -391,6 +391,17 @@ function formatHm(totalMin: number): string {
   const h = Math.floor(safe / 60);
   const m = safe % 60;
   return h === 0 ? `${m}m` : `${h}h ${String(m).padStart(2, '0')}m`;
+}
+
+function formatReadinessTierLabel(tier: ReadinessTier): string {
+  switch (tier) {
+    case 'push':
+      return 'Peak Readiness';
+    case 'moderate':
+      return 'Steady Day';
+    case 'recovery':
+      return 'Recovery Focus';
+  }
 }
 
 function formatBodyFocusReadable(focus: BodyFocus): string {
@@ -821,7 +832,7 @@ function validateAndNormalizeAiOutput(
     if (!candidate) continue;
     const reason =
       asCleanString(item.reason, 260) ??
-      `Aligned with today's ${readiness_tier} readiness plan and your recent training load.`;
+      `Aligned with today's ${formatReadinessTierLabel(readiness_tier).toLowerCase()} plan and your recent training load.`;
     usedIds.add(id);
     validatedRecs.push({
       id: candidate.id,

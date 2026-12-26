@@ -115,17 +115,19 @@
 }
 
 .somatra-nav-bottom-blur {
-  height: calc(74px + var(--safe-bottom));
+  height: calc(82px + var(--safe-bottom));
   background: linear-gradient(
     to top,
-    rgba(10, 12, 16, 0.92) 0%,
-    rgba(10, 12, 16, 0.62) 48%,
+    #0A0C10 0%,
+    #0A0C10 44%,
+    rgba(10, 12, 16, 0.94) 64%,
+    rgba(10, 12, 16, 0.45) 84%,
     rgba(10, 12, 16, 0) 100%
   );
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.85) 38%, black 100%);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.85) 38%, black 100%);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.9) 26%, black 50%, black 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.9) 26%, black 50%, black 100%);
 }
 
 /* Domain Gradients */

@@ -12,6 +12,7 @@ import {
   User,
 } from 'lucide-react';
 import { isSelfHostedCustomServerActive } from '../../lib/ecosystem';
+import { isIosNativePlatform } from '../../lib/platform';
 import {
   SCREEN_METADATA,
   SCREEN_ORDER,
@@ -63,6 +64,7 @@ export const AppShell: React.FC<{
   const lastScrollYRef = useRef(0);
 
   const screenMeta = SCREEN_METADATA[currentScreen];
+  const isIos = isIosNativePlatform();
   const isSelfHosted = isSelfHostedCustomServerActive();
   const isWelcome = currentScreen === '01_welcome';
   const isOnboardingStep =
@@ -177,7 +179,7 @@ export const AppShell: React.FC<{
                 isHeaderHidden ? '-translate-y-full' : 'translate-y-0'
               }`}
             >
-              <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-safe py-1.5 sm:gap-3 sm:py-2">
+              <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-safe pb-1.5 sm:gap-3 sm:pb-2">
                 <div className="flex min-w-0 flex-1 items-center gap-2">
               <button
                 type="button"
@@ -291,7 +293,7 @@ export const AppShell: React.FC<{
                   ? `mx-auto min-h-full w-full max-w-6xl bg-[#0A0C10] px-safe ${
                       showHeader ? 'pt-2.5 sm:pt-3.5' : 'pt-[calc(env(safe-area-inset-top,0px)+6px)]'
                     }`
-                  : `mx-auto w-full max-w-6xl px-safe pt-2.5 sm:pt-3.5 ${
+                  : `mx-auto w-full max-w-6xl px-safe pt-2 sm:pt-3 ${
                       hasMiniPlayer ? 'main-safe-bottom-mini' : 'main-safe-bottom'
                     }`
             }
@@ -313,7 +315,11 @@ export const AppShell: React.FC<{
       {!isOnboarding && (
         <nav
           aria-label="Primary navigation"
-          className="fixed bottom-0 left-0 right-0 z-50 pb-[calc(env(safe-area-inset-bottom,0px)+4px)] md:pb-[calc(env(safe-area-inset-bottom,0px)+8px)]"
+          className={`fixed bottom-0 left-0 right-0 z-50 ${
+            isIos
+              ? 'pb-[max(8px,calc(env(safe-area-inset-bottom,0px)-10px))]'
+              : 'pb-[max(8px,env(safe-area-inset-bottom,0px))]'
+          }`}
         >
           <div className="mx-auto w-full max-w-lg px-3 md:max-w-xl">
             <div className="grid h-14 w-full grid-cols-5 items-center rounded-2xl somatra-nav-glass px-2 py-1">
