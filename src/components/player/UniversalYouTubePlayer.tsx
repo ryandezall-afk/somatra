@@ -2,6 +2,7 @@ import React, {
   forwardRef,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -9,10 +10,13 @@ import { isIosNativePlatform } from '../../lib/platform';
 import { buildOfficialYouTubeEmbedUrl } from '../../services/youtubeCatalog';
 import { loadYouTubeIframeApi, type YTPlayerInstance } from './youtubeIframeApi';
 
+export const DEFAULT_IOS_YOUTUBE_EMBED_PROXY_URL =
+  'https://ryandezall-afk.github.io/somatra-site/youtube-embed.html';
+
 /**
- * Resolves the HTTPS static embed proxy URL for native iOS WKWebView when
- * `VITE_YOUTUBE_EMBED_PROXY_URL` is configured (avoids YouTube Error 153 under
- * `capacitor://localhost`). Returns `null` on Android, Web, or when unset.
+ * Resolves the HTTPS static embed proxy URL for native iOS WKWebView (avoids YouTube
+ * Error 153 under `capacitor://localhost`). Uses `VITE_YOUTUBE_EMBED_PROXY_URL` when set
+ * and falls back to the hosted GitHub Pages proxy. Returns `null` on Android and Web.
  */
 export function resolveIosYouTubeProxyUrl(
   videoId: string,
@@ -21,17 +25,19 @@ export function resolveIosYouTubeProxyUrl(
     proxyBaseUrl?: string;
     autoplay?: boolean;
     startSec?: number;
+    mute?: boolean;
   }
 ): string | null {
   const isIos = options?.isIosNative ?? isIosNativePlatform();
   if (!isIos) return null;
 
-  const rawBase = (
+  const configuredBase = (
     options?.proxyBaseUrl ??
     ((import.meta as unknown as { env?: Record<string, string | undefined> }).env
       ?.VITE_YOUTUBE_EMBED_PROXY_URL ?? '')
   ).trim();
-  if (!rawBase || !/^https?:\/\//i.test(rawBase)) return null;
+  const rawBase = configuredBase || DEFAULT_IOS_YOUTUBE_EMBED_PROXY_URL;
+  if (!/^https?:\/\//i.test(rawBase)) return null;
 
   const cleanId = videoId.trim();
   if (!cleanId) return null;
@@ -44,6 +50,9 @@ export function resolveIosYouTubeProxyUrl(
     }
     if (typeof options?.startSec === 'number' && options.startSec > 0) {
       url.searchParams.set('start', String(Math.floor(options.startSec)));
+    }
+    if (options?.mute !== undefined) {
+      url.searchParams.set('mute', options.mute ? '1' : '0');
     }
     return url.toString();
   } catch {
@@ -745,11 +754,17 @@ export const UniversalYouTubePlayer = forwardRef<
   const [ytApiFailed, setYtApiFailed] = useState(false);
 
   // On native iOS WKWebView (`capacitor://localhost`), route through the static HTTPS
-  // embed proxy when `VITE_YOUTUBE_EMBED_PROXY_URL` is configured to prevent Error 153.
-  // Android and Web always keep the direct official YouTube IFrame API controller.
-  const iosProxyUrl = resolveIosYouTubeProxyUrl(videoId, {
-    autoplay: initialIsPlayingRef.current,
-  });
+  // embed proxy (`VITE_YOUTUBE_EMBED_PROXY_URL` or default GitHub Pages proxy) to prevent
+  // YouTube Error 153. Memoized by `videoId` so pause/play/mute toggles use postMessage
+  // instead of reloading the iframe. Android and Web keep the direct YT IFrame API.
+  const iosProxyUrl = useMemo(
+    () =>
+      resolveIosYouTubeProxyUrl(videoId, {
+        autoplay: initialIsPlayingRef.current,
+        mute: initialIsMutedRef.current ? true : undefined,
+      }),
+    [videoId]
+  );
   const useIosProxy = iosProxyUrl !== null;
 
   const postIosProxyCommand = (func: string, args: unknown[] = []) => {
@@ -1029,6 +1044,7 @@ export const UniversalYouTubePlayer = forwardRef<
             width="100%"
             height="100%"
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+            allowFullScreen
             referrerPolicy="strict-origin-when-cross-origin"
             className="absolute inset-0 block h-full w-full border-0"
           />

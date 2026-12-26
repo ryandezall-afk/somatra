@@ -652,10 +652,17 @@ export const Screen09ActivePlayer: React.FC = () => {
               {/* BIOMETRIC HUD PILLS ANCHORED DIRECTLY ONTO THE VIDEO LAYER (pointer-events-none wrapper) */}
               {!session.isPauseOverlayOpen && (
                 <div
-                  className={`pointer-events-none absolute z-20 flex items-start justify-between gap-2 ${
+                  style={
                     isFullscreen
-                      ? 'top-[calc(env(safe-area-inset-top,0px)+8px)] left-[max(0.75rem,env(safe-area-inset-left,0px))] right-[max(0.75rem,env(safe-area-inset-right,0px))]'
-                      : 'inset-x-3 top-3'
+                      ? {
+                          top: 'calc(env(safe-area-inset-top, 0px) + 8px)',
+                          left: 'calc(env(safe-area-inset-left, 0px) + 12px)',
+                          right: 'calc(env(safe-area-inset-right, 0px) + 12px)',
+                        }
+                      : undefined
+                  }
+                  className={`pointer-events-none absolute z-20 flex items-start justify-between gap-2 ${
+                    isFullscreen ? '' : 'inset-x-3 top-3'
                   }`}
                 >
                     {/* Top-Left Compact Glass Pill: Timer + Tappable Effort/RPE */}
@@ -791,10 +798,17 @@ export const Screen09ActivePlayer: React.FC = () => {
                   e.stopPropagation();
                   revealControls();
                 }}
-                className={`absolute inset-x-0 bottom-0 z-30 transition-all duration-300 ${
+                style={
                   isFullscreen
-                    ? 'pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]'
-                    : 'pb-0'
+                    ? {
+                        paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 8px)',
+                        paddingLeft: 'calc(env(safe-area-inset-left, 0px) + 12px)',
+                        paddingRight: 'calc(env(safe-area-inset-right, 0px) + 12px)',
+                      }
+                    : undefined
+                }
+                className={`absolute inset-x-0 bottom-0 z-30 transition-all duration-300 ${
+                  isFullscreen ? '' : 'pb-0'
                 } ${
                   controlsVisible
                     ? 'pointer-events-auto translate-y-0 opacity-100'
@@ -804,7 +818,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                 <div
                   className={
                     isFullscreen
-                      ? 'mx-3 mb-3 max-w-3xl space-y-3 rounded-2xl border border-white/10 bg-[#11141B]/90 px-5 py-4 shadow-2xl backdrop-blur-xl sm:mx-auto [@media(orientation:landscape)_and_(max-height:520px)]:mb-2.5 [@media(orientation:landscape)_and_(max-height:520px)]:space-y-2 [@media(orientation:landscape)_and_(max-height:520px)]:px-4 [@media(orientation:landscape)_and_(max-height:520px)]:py-3'
+                      ? 'mx-auto max-w-3xl space-y-3 rounded-2xl border border-white/10 bg-[#11141B]/90 px-5 py-4 shadow-2xl backdrop-blur-xl [@media(orientation:landscape)_and_(max-height:520px)]:space-y-2 [@media(orientation:landscape)_and_(max-height:520px)]:px-4 [@media(orientation:landscape)_and_(max-height:520px)]:py-3'
                       : 'mx-2.5 mb-2.5 space-y-2 rounded-2xl border border-white/10 bg-[#11141B]/90 px-4 py-3 shadow-2xl backdrop-blur-xl'
                   }
                 >
@@ -1018,10 +1032,17 @@ export const Screen09ActivePlayer: React.FC = () => {
                   exit={{ opacity: 0, y: -8, scale: 0.97 }}
                   transition={{ duration: 0.16, ease: 'easeOut' }}
                   onClick={(e) => e.stopPropagation()}
-                  className={`absolute inset-x-3 z-40 mx-auto max-w-sm rounded-2xl border border-white/15 bg-[#0D111A]/95 p-3.5 shadow-2xl backdrop-blur-xl sm:left-3 sm:right-auto sm:mx-0 ${
+                  style={
                     isFullscreen
-                      ? 'top-[calc(env(safe-area-inset-top,0px)+64px)]'
-                      : 'top-16'
+                      ? {
+                          top: 'calc(env(safe-area-inset-top, 0px) + 64px)',
+                          left: 'calc(env(safe-area-inset-left, 0px) + 12px)',
+                          right: 'calc(env(safe-area-inset-right, 0px) + 12px)',
+                        }
+                      : undefined
+                  }
+                  className={`absolute z-40 mx-auto max-w-sm rounded-2xl border border-white/15 bg-[#0D111A]/95 p-3.5 shadow-2xl backdrop-blur-xl sm:mx-0 ${
+                    isFullscreen ? '' : 'inset-x-3 top-16 sm:left-3 sm:right-auto'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -1115,10 +1136,18 @@ export const Screen09ActivePlayer: React.FC = () => {
                   animate={{ opacity: 1, backdropFilter: 'blur(24px)' }}
                   exit={{ opacity: 0 }}
                   transition={SOMATRA_SPRING}
-                  className={`absolute inset-0 z-30 flex flex-col justify-between overflow-y-auto bg-[#07090E]/88 p-5 pb-safe-sheet sm:p-8 ${
+                  style={
                     isFullscreen
-                      ? 'pt-[calc(env(safe-area-inset-top,0px)+1.25rem)]'
-                      : 'pt-safe'
+                      ? {
+                          paddingTop: 'calc(env(safe-area-inset-top, 0px) + 1.25rem)',
+                          paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 1.75rem)',
+                          paddingLeft: 'calc(env(safe-area-inset-left, 0px) + 1.25rem)',
+                          paddingRight: 'calc(env(safe-area-inset-right, 0px) + 1.25rem)',
+                        }
+                      : undefined
+                  }
+                  className={`absolute inset-0 z-30 flex flex-col justify-between overflow-y-auto bg-[#07090E]/88 ${
+                    isFullscreen ? '' : 'p-5 sm:p-8'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">

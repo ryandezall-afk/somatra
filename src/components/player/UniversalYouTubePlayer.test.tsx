@@ -6,6 +6,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   createYouTubePlayerController,
+  DEFAULT_IOS_YOUTUBE_EMBED_PROXY_URL,
   FULL_BLEED_IFRAME_STYLES,
   getUniversalPlayerContainerClassName,
   resolveIosYouTubeProxyUrl,
@@ -547,7 +548,7 @@ test('index.css defines unconditional full-bleed !important CSS lock for Univers
   assert.ok(css.includes('display: block !important;'));
 });
 
-test('resolveIosYouTubeProxyUrl routes native iOS embeds through VITE_YOUTUBE_EMBED_PROXY_URL while leaving Android/Web unchanged', () => {
+test('resolveIosYouTubeProxyUrl routes native iOS embeds through VITE_YOUTUBE_EMBED_PROXY_URL or built-in default while leaving Android/Web unchanged', () => {
   assert.equal(
     resolveIosYouTubeProxyUrl('ml6cT4AZdqI', {
       isIosNative: false,
@@ -561,7 +562,7 @@ test('resolveIosYouTubeProxyUrl routes native iOS embeds through VITE_YOUTUBE_EM
       isIosNative: true,
       proxyBaseUrl: '',
     }),
-    null
+    `${DEFAULT_IOS_YOUTUBE_EMBED_PROXY_URL}?v=ml6cT4AZdqI`
   );
 
   assert.equal(
@@ -570,8 +571,9 @@ test('resolveIosYouTubeProxyUrl routes native iOS embeds through VITE_YOUTUBE_EM
       proxyBaseUrl: 'https://somatra.example.com/youtube-embed.html',
       autoplay: true,
       startSec: 45,
+      mute: true,
     }),
-    'https://somatra.example.com/youtube-embed.html?v=ml6cT4AZdqI&autoplay=1&start=45'
+    'https://somatra.example.com/youtube-embed.html?v=ml6cT4AZdqI&autoplay=1&start=45&mute=1'
   );
 });
 
@@ -585,6 +587,7 @@ test('public/youtube-embed.html sets strict-origin-when-cross-origin referrer an
   assert.ok(html.includes("embedUrl.searchParams.set('rel', '0')"));
   assert.ok(html.includes("embedUrl.searchParams.set('modestbranding', '1')"));
   assert.ok(html.includes("embedUrl.searchParams.set('enablejsapi', '1')"));
+  assert.ok(html.includes("embedUrl.searchParams.set('mute', muteParam)"));
   assert.ok(html.includes("iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin')"));
   assert.ok(
     html.includes(

@@ -12,6 +12,7 @@ const config: CapacitorConfig = {
       '*.ytimg.com',
       '*.googlevideo.com',
       '*.supabase.co',
+      'ryandezall-afk.github.io',
     ],
   },
   android: {

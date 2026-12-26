@@ -82,13 +82,19 @@ export const DEFAULT_WEB_OFFERINGS: SomatraOfferingPackage[] = [
 export const APPLE_STANDARD_EULA_URL =
   'https://www.apple.com/legal/internet-services/itunes/dev/stdeula/';
 
-export function resolveLegalUrls(): { termsUrl: string; privacyPolicyUrl: string | null } {
+export const DEFAULT_PRIVACY_POLICY_URL =
+  'https://ryandezall-afk.github.io/somatra-site/privacypolicy.html';
+
+export function resolveLegalUrls(): { termsUrl: string; privacyPolicyUrl: string } {
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
   const customTerms = env?.VITE_TERMS_URL?.trim();
   const customPrivacy = env?.VITE_PRIVACY_POLICY_URL?.trim();
   return {
     termsUrl: customTerms && /^https?:\/\//i.test(customTerms) ? customTerms : APPLE_STANDARD_EULA_URL,
-    privacyPolicyUrl: customPrivacy && /^https?:\/\//i.test(customPrivacy) ? customPrivacy : null,
+    privacyPolicyUrl:
+      customPrivacy && /^https?:\/\//i.test(customPrivacy)
+        ? customPrivacy
+        : DEFAULT_PRIVACY_POLICY_URL,
   };
 }
 

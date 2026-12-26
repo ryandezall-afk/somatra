@@ -8,6 +8,7 @@ import {
 import { getNativeHealthPlatformCopy } from '../lib/platform';
 import {
   APPLE_STANDARD_EULA_URL,
+  DEFAULT_PRIVACY_POLICY_URL,
   formatIntroPriceCopy,
   resolveEntitlement,
   resolveLegalUrls,
@@ -103,4 +104,5 @@ test('iOS platform copy uses Apple Health, Apple Account, and App Store subscrip
 
   const legal = resolveLegalUrls();
   assert.equal(legal.termsUrl, APPLE_STANDARD_EULA_URL);
+  assert.equal(legal.privacyPolicyUrl, DEFAULT_PRIVACY_POLICY_URL);
 });
