@@ -5,6 +5,8 @@ import type {
   PurchasesPackage,
 } from '@revenuecat/purchases-capacitor';
 import {
+  getEcosystemClient,
+  getSession,
   isSelfHostedCustomServerActive,
   somatraPersistentStorage,
   subscribeCustomServerChanges,
@@ -91,6 +93,7 @@ export function resolveOfferingMetadata(
 
 const proListeners = new Set<() => void>();
 let nativeProEntitlementActive = false;
+let remoteProfileProActive = false;
 let revenueCatInitializedForUser: string | null = null;
 let cachedNativePackages = new Map<string, PurchasesPackage>();
 
@@ -153,6 +156,50 @@ export function setLocalProSubscriptionFlag(enabled: boolean): void {
     somatraPersistentStorage.removeItem(PRO_STORAGE_KEY);
   }
   notifyProListeners();
+}
+
+export function clearRemoteProEntitlement(): void {
+  if (remoteProfileProActive) {
+    remoteProfileProActive = false;
+    notifyProListeners();
+  }
+}
+
+/**
+ * Syncs server-authoritative Pro status (`profiles.is_pro` / `pro_expires_at`) from Supabase
+ * so RevenueCat webhook grants and server entitlements unlock Pro seamlessly across devices.
+ */
+export async function syncRemoteProEntitlementFromSupabase(): Promise<boolean> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  if (!session?.user?.id) {
+    clearRemoteProEntitlement();
+    return false;
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('profiles')
+      .select('is_pro, pro_expires_at')
+      .eq('id', session.user.id)
+      .maybeSingle();
+
+    const appMetaPro = session.user.app_metadata?.is_pro === true;
+    const profilePro =
+      !error &&
+      data?.is_pro === true &&
+      (!data.pro_expires_at || Date.parse(String(data.pro_expires_at)) > Date.now());
+    const nextActive = Boolean(profilePro || appMetaPro);
+
+    if (remoteProfileProActive !== nextActive) {
+      remoteProfileProActive = nextActive;
+      notifyProListeners();
+    }
+    return nextActive;
+  } catch {
+    return remoteProfileProActive;
+  }
 }
 
 function applyNativeCustomerInfo(customerInfo: CustomerInfo | null | undefined): boolean {
@@ -421,7 +468,7 @@ export function resolveEntitlement(entitlement: SomatraEntitlementId): Entitleme
         revenueCatConfigured,
       };
     }
-    if (nativeProEntitlementActive || getLocalProSubscriptionFlag()) {
+    if (nativeProEntitlementActive || remoteProfileProActive || getLocalProSubscriptionFlag()) {
       return {
         granted: true,
         reason: 'pro_subscription',

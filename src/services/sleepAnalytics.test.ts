@@ -1,13 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  computeEstimatedSleepScore,
   DEFAULT_SLEEP_GOAL_MIN,
   deriveOvernightDiagnostics,
+  formatSleepQualityLabel,
+  resolveNightSleep,
   type CircadianSummary,
   type ResolvedNightSleep,
   type SleepDebtSummary,
 } from './sleepAnalytics';
-import type { SleepSessionTelemetry } from '../types/somatra';
+import {
+  DEFAULT_HOME_METRICS,
+  HOME_METRICS_MAX,
+  sanitizeHomeMetricsList,
+} from './fitnessSync';
+import type { ManualSleepLog, SleepSessionTelemetry } from '../types/somatra';
 
 function makeManualNight(overrides: Partial<ResolvedNightSleep> = {}): ResolvedNightSleep {
   return {
@@ -136,6 +144,12 @@ test('Manual sleep logs generate target, sleep debt, circadian drift, and tag in
   assert.ok(alcoholCard?.tonightAction.toLowerCase().includes('drink'));
   assert.equal(alcoholCard?.tonightAction.toLowerCase().includes('caffeine'), false);
 
+  // Low morning freshness diagnostic uses 0-100 score scale (never X/5)
+  const freshnessCard = items.find((i) => i.id === 'low-subjective-quality');
+  assert.ok(freshnessCard);
+  assert.equal(freshnessCard.metricValue.includes('/5'), false);
+  assert.ok(freshnessCard.metricValue.includes('/100'));
+
   // No wearable biometric cards for manual logs
   assert.equal(
     items.some((i) => i.source === 'wearable'),
@@ -242,4 +256,94 @@ test('Missing optional wearable metrics (zeros/undefined) never trigger false bi
     false
   );
   assert.ok(items.some((i) => i.id === 'sleep-target-met'));
+});
+
+test('computeEstimatedSleepScore computes unified 0-100 score from duration (up to 70 pts) + subjective quality (up to 30 pts)', () => {
+  // 8h (480 min) + 5 rating => 70 + 30 = 100
+  assert.equal(computeEstimatedSleepScore(480, 5), 100);
+  // 8h (480 min) + 4 rating => 70 + 24 = 94
+  assert.equal(computeEstimatedSleepScore(480, 4), 94);
+  // 8h (480 min) + 3 rating => 70 + 18 = 88
+  assert.equal(computeEstimatedSleepScore(480, 3), 88);
+  // 6h 30m (390 min) + 3 rating => 56.875 + 18 = 75
+  assert.equal(computeEstimatedSleepScore(390, 3), 75);
+  // 6h (360 min) + 2 rating => 52.5 + 12 = 65
+  assert.equal(computeEstimatedSleepScore(360, 2), 65);
+  // 4h (240 min) + 1 rating => 35 + 6 = 41
+  assert.equal(computeEstimatedSleepScore(240, 1), 41);
+  // Zero duration returns 0 (clamped 0-100)
+  assert.equal(computeEstimatedSleepScore(0, 5), 0);
+  // Oversleep > 10h gently tapers duration component while staying within 0-100
+  const oversleepScore = computeEstimatedSleepScore(720, 4);
+  assert.ok(oversleepScore >= 70 && oversleepScore < 94);
+
+  // Monotonicity: higher rating or closer-to-target duration raises score
+  assert.ok(computeEstimatedSleepScore(420, 4) > computeEstimatedSleepScore(420, 2));
+  assert.ok(computeEstimatedSleepScore(480, 3) > computeEstimatedSleepScore(360, 3));
+
+  // Quality label helper never produces /5 strings
+  for (const r of [1, 2, 3, 4, 5] as const) {
+    assert.equal(formatSleepQualityLabel(r).includes('/5'), false);
+  }
+});
+
+test('resolveNightSleep uses wearable 0-100 sleepScore when available and unified 0-100 score for manual logs', () => {
+  const manualLogs: Record<string, ManualSleepLog> = {
+    '2026-12-25': {
+      sessionDate: '2026-12-25',
+      bedtime: '23:00',
+      wakeTime: '05:30',
+      totalDurationMin: 390,
+      subjectiveRating: 3,
+      tags: [],
+      updatedAt: '2026-12-25T06:00:00Z',
+    },
+  };
+
+  // Manual-only night uses unified 0-100 computed score
+  const manualResolved = resolveNightSleep('2026-12-25', {}, manualLogs, false);
+  assert.ok(manualResolved);
+  assert.equal(manualResolved.source, 'manual');
+  assert.equal(manualResolved.score, computeEstimatedSleepScore(390, 3));
+  assert.ok(manualResolved.score >= 0 && manualResolved.score <= 100);
+
+  // Wearable night uses wearable's 0-100 sleepScore
+  const wearableSessions: Record<string, SleepSessionTelemetry> = {
+    '2026-12-25': makeWearableSession({ sessionDate: '2026-12-25', sleepScore: 91 }),
+  };
+  const wearableResolved = resolveNightSleep('2026-12-25', wearableSessions, manualLogs, true);
+  assert.ok(wearableResolved);
+  assert.equal(wearableResolved.source, 'wearable');
+  assert.equal(wearableResolved.score, 91);
+});
+
+test('sanitizeHomeMetricsList enforces defaults, deduplication, valid IDs, and 1-6 bounds', () => {
+  assert.deepEqual(sanitizeHomeMetricsList(null), DEFAULT_HOME_METRICS);
+  assert.deepEqual(sanitizeHomeMetricsList([]), DEFAULT_HOME_METRICS);
+  assert.deepEqual(sanitizeHomeMetricsList(['invalid_metric']), DEFAULT_HOME_METRICS);
+  assert.deepEqual(
+    sanitizeHomeMetricsList(['sleep', 'sleep', 'hydration', 'bogus']),
+    ['sleep', 'hydration']
+  );
+
+  // Enforces max 6 cap
+  const capped = sanitizeHomeMetricsList([
+    'move',
+    'sleep',
+    'hrv',
+    'active_minutes',
+    'resting_hr',
+    'hydration',
+    'steps',
+    'spo2',
+  ]);
+  assert.equal(capped.length, HOME_METRICS_MAX);
+  assert.deepEqual(capped, [
+    'move',
+    'sleep',
+    'hrv',
+    'active_minutes',
+    'resting_hr',
+    'hydration',
+  ]);
 });

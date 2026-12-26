@@ -6,6 +6,7 @@ import type {
   FitnessVideo,
   FollowedCreator,
   HealthVitalsSnapshot,
+  HomeMetricId,
   HrZoneDistribution,
   ManualSleepLog,
   SavedWorkoutPlaylist,
@@ -25,6 +26,7 @@ import {
   filterValidWorkoutVideos,
   STARTER_YOUTUBE_CATALOG,
 } from './youtubeCatalog';
+import { computeEstimatedSleepScore } from './sleepAnalytics';
 
 export const CREATOR_CACHE_TTL_DAYS = 20;
 export const CREATOR_CACHE_TTL_MS = CREATOR_CACHE_TTL_DAYS * 24 * 60 * 60 * 1000;
@@ -36,6 +38,38 @@ const LOCAL_MANUAL_SLEEP_KEY = 'somatra_manual_sleep_v1';
 const LOCAL_MANUAL_SLEEP_LOGS_KEY = 'somatra_manual_sleep_logs_v1';
 const LOCAL_DAILY_WELLNESS_KEY = 'somatra_daily_wellness_v1';
 const LOCAL_WORKOUT_LOG_META_KEY = 'somatra_workout_log_meta_v1';
+const LOCAL_HOME_METRICS_KEY = 'somatra_home_metrics_v1';
+
+export const DEFAULT_HOME_METRICS: HomeMetricId[] = ['move', 'sleep', 'hrv'];
+export const HOME_METRICS_MIN = 1;
+export const HOME_METRICS_MAX = 6;
+const VALID_HOME_METRIC_SET = new Set<HomeMetricId>([
+  'move',
+  'sleep',
+  'hrv',
+  'active_minutes',
+  'resting_hr',
+  'hydration',
+  'steps',
+  'spo2',
+]);
+
+export function sanitizeHomeMetricsList(input: unknown): HomeMetricId[] {
+  if (!Array.isArray(input)) return [...DEFAULT_HOME_METRICS];
+  const seen = new Set<HomeMetricId>();
+  const cleaned: HomeMetricId[] = [];
+  for (const item of input) {
+    if (typeof item === 'string' && VALID_HOME_METRIC_SET.has(item as HomeMetricId)) {
+      const id = item as HomeMetricId;
+      if (!seen.has(id)) {
+        seen.add(id);
+        cleaned.push(id);
+        if (cleaned.length >= HOME_METRICS_MAX) break;
+      }
+    }
+  }
+  return cleaned.length >= HOME_METRICS_MIN ? cleaned : [...DEFAULT_HOME_METRICS];
+}
 
 export interface StoredWorkoutLogMeta {
   sourceType?: WorkoutLogEntry['sourceType'];
@@ -172,6 +206,15 @@ export function getLocalDailyWellness(dateKey: string): DailyWellnessSnapshot | 
 
 export function saveLocalDailyWellness(wellness: DailyWellnessSnapshot): void {
   safeWriteLocalStorage(LOCAL_DAILY_WELLNESS_KEY, wellness);
+}
+
+export function getLocalHomeMetrics(): HomeMetricId[] {
+  const saved = safeReadLocalStorage<unknown>(LOCAL_HOME_METRICS_KEY);
+  return sanitizeHomeMetricsList(saved);
+}
+
+export function saveLocalHomeMetrics(metrics: HomeMetricId[]): void {
+  safeWriteLocalStorage(LOCAL_HOME_METRICS_KEY, sanitizeHomeMetricsList(metrics));
 }
 
 /**
@@ -540,7 +583,7 @@ export async function syncManualSleepLogToSupabase(log: ManualSleepLog): Promise
     {
       user_id: session.user.id,
       session_date: log.sessionDate,
-      sleep_score: log.subjectiveRating * 20,
+      sleep_score: computeEstimatedSleepScore(log.totalDurationMin, log.subjectiveRating),
       total_duration_min: log.totalDurationMin,
       efficiency_pct: 100,
       wearable_provider: 'manual',

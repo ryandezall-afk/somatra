@@ -24,7 +24,13 @@ export const SOMATRA_SOFT_SPRING: Transition = {
   damping: 26,
 };
 
-export type SomatraDomain = 'activity' | 'sleep' | 'vitals' | 'readiness' | 'crimson';
+export type SomatraDomain =
+  | 'activity'
+  | 'sleep'
+  | 'vitals'
+  | 'readiness'
+  | 'crimson'
+  | 'hydration';
 
 export const DOMAIN_PALETTE: Record<
   SomatraDomain,
@@ -64,6 +70,13 @@ export const DOMAIN_PALETTE: Record<
     glow: 'rgba(239, 35, 60, 0.4)',
     badgeBg: 'rgba(239, 35, 60, 0.14)',
     text: '#EF233C',
+  },
+  hydration: {
+    start: '#38BDF8',
+    end: '#0EA5E9',
+    glow: 'rgba(56, 189, 248, 0.36)',
+    badgeBg: 'rgba(56, 189, 248, 0.14)',
+    text: '#38BDF8',
   },
 };
 

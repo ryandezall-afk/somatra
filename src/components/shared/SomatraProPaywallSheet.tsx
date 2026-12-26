@@ -22,6 +22,11 @@ import { SOMATRA_SPRING, TactileButton } from '../motion/MotionPrimitives';
 
 const PRO_HIGHLIGHTS = [
   {
+    icon: Sparkles,
+    title: 'AI Morning Readiness Brief',
+    desc: 'Once-a-day coaching summary, daily plan & muscle-recovery workout picks',
+  },
+  {
     icon: Moon,
     title: 'Sleep Stages & Diagnostics',
     desc: 'Hypnogram, Sleep Debt, Circadian Consistency & Overnight Alerts',

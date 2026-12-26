@@ -1,4 +1,5 @@
 import type {
+  BodyFocusQuickFilter,
   CuratedDailySession,
   FitnessVideo,
   WorkoutCategory,
@@ -14,6 +15,11 @@ import {
   STARTER_YOUTUBE_CATALOG,
   type WorkoutLengthRange,
 } from './youtubeCatalog';
+import {
+  matchesBodyFocusQuickFilter,
+  normalizeSearchQuery,
+  scoreVideoSearchMatch,
+} from './videoTags';
 
 export const EXERCISE_CATEGORIES: WorkoutCategory[] = [
   'HIIT',
@@ -462,25 +468,37 @@ export function filterCuratedSessions(
   criteria: {
     query?: string;
     category?: WorkoutCategory | 'All';
+    bodyFocusFilter?: BodyFocusQuickFilter;
     difficulty?: WorkoutDifficulty | 'All';
     lengthRange?: WorkoutLengthRange;
     equipment?: string;
   }
 ): CuratedDailySession[] {
-  const q = (criteria.query ?? '').trim().toLowerCase();
-  return sessions.filter((s) => {
+  const nq = normalizeSearchQuery(criteria.query ?? '');
+  const hasQuery = nq.tokens.length > 0;
+  const matched: Array<{ session: CuratedDailySession; score: number; index: number }> = [];
+
+  for (let index = 0; index < sessions.length; index += 1) {
+    const s = sessions[index];
     if (criteria.category && criteria.category !== 'All' && s.category !== criteria.category) {
-      return false;
+      continue;
+    }
+    if (
+      criteria.bodyFocusFilter &&
+      criteria.bodyFocusFilter !== 'all' &&
+      !s.videos.some((v) => matchesBodyFocusQuickFilter(v, criteria.bodyFocusFilter))
+    ) {
+      continue;
     }
     if (
       criteria.difficulty &&
       criteria.difficulty !== 'All' &&
       s.difficulty !== criteria.difficulty
     ) {
-      return false;
+      continue;
     }
     if (!matchesDurationLength(s.totalDurationSec, criteria.lengthRange)) {
-      return false;
+      continue;
     }
     if (
       criteria.equipment &&
@@ -489,28 +507,36 @@ export function filterCuratedSessions(
     ) {
       const target = criteria.equipment.trim().toLowerCase();
       if (target === 'no equipment' || target === 'bodyweight') {
-        if (!s.videos.every((v) => v.equipment.length === 0)) return false;
+        if (!s.videos.every((v) => v.equipment.length === 0)) continue;
       } else {
         if (!s.videos.some((v) => matchesEquipmentFilter(v.equipment, criteria.equipment))) {
-          return false;
+          continue;
         }
       }
     }
-    if (q) {
-      const haystack = [
-        s.title,
-        s.subtitle,
-        s.description,
-        s.category,
-        s.difficulty,
-        ...s.videos.map((v) => `${v.title} ${v.channelTitle} ${v.tags.join(' ')}`),
-      ]
+    if (hasQuery) {
+      const maxVideoScore = s.videos.reduce(
+        (best, v) => Math.max(best, scoreVideoSearchMatch(v, nq)),
+        0
+      );
+      const sessionHaystack = [s.title, s.subtitle, s.description, s.category, s.difficulty]
         .join(' ')
         .toLowerCase();
-      if (!haystack.includes(q)) return false;
+      const sessionTextMatchesAll = nq.tokens.every((t) =>
+        sessionHaystack.includes(t.replace(/_/g, ' '))
+      );
+      const score = Math.max(maxVideoScore, sessionTextMatchesAll ? 45 : 0);
+      if (score <= 0) continue;
+      matched.push({ session: s, score, index });
+    } else {
+      matched.push({ session: s, score: 0, index });
     }
-    return true;
-  });
+  }
+
+  if (hasQuery) {
+    matched.sort((a, b) => b.score - a.score || a.index - b.index);
+  }
+  return matched.map((m) => m.session);
 }
 
 /**

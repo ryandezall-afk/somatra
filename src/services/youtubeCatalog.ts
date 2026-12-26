@@ -1,6 +1,16 @@
-import type { FitnessVideo, WorkoutCategory, WorkoutDifficulty } from '../types/somatra';
+import type {
+  BodyFocusQuickFilter,
+  FitnessVideo,
+  WorkoutCategory,
+  WorkoutDifficulty,
+} from '../types/somatra';
 import { getEcosystemClient, getSession } from '../lib/ecosystem';
 import { computeEstimatedCalories } from './workoutMetrics';
+import {
+  matchesBodyFocusQuickFilter,
+  normalizeSearchQuery,
+  scoreVideoSearchMatch,
+} from './videoTags';
 
 /**
  * YouTube ToS Compliance Guarantees:
@@ -289,6 +299,7 @@ export interface WorkoutFilterCriteria {
   query?: string;
   category?: WorkoutCategory | 'All';
   contentType?: WorkoutContentType;
+  bodyFocusFilter?: BodyFocusQuickFilter;
   difficulty?: WorkoutDifficulty | 'All';
   maxDurationMin?: number | null;
   lengthRange?: WorkoutLengthRange;
@@ -349,55 +360,61 @@ export function filterWorkoutCatalog(
   videos: FitnessVideo[],
   criteria: WorkoutFilterCriteria
 ): FitnessVideo[] {
-  const q = (criteria.query ?? '').trim().toLowerCase();
+  const normalizedQuery = normalizeSearchQuery(criteria.query ?? '');
+  const hasQuery = normalizedQuery.tokens.length > 0;
 
-  return videos.filter((video) => {
+  const matched: Array<{ video: FitnessVideo; score: number; index: number }> = [];
+
+  for (let index = 0; index < videos.length; index += 1) {
+    const video = videos[index];
     if (criteria.category && criteria.category !== 'All' && video.category !== criteria.category) {
-      return false;
+      continue;
+    }
+    if (!matchesBodyFocusQuickFilter(video, criteria.bodyFocusFilter)) {
+      continue;
     }
     if (
       criteria.difficulty &&
       criteria.difficulty !== 'All' &&
       video.difficulty !== criteria.difficulty
     ) {
-      return false;
+      continue;
     }
     if (
       typeof criteria.maxDurationMin === 'number' &&
       criteria.maxDurationMin > 0 &&
       video.durationSec > criteria.maxDurationMin * 60
     ) {
-      return false;
+      continue;
     }
     if (!matchesDurationLength(video.durationSec, criteria.lengthRange)) {
-      return false;
+      continue;
     }
     if (criteria.channelTitle && criteria.channelTitle !== 'All') {
       if (video.channelTitle.toLowerCase() !== criteria.channelTitle.toLowerCase()) {
-        return false;
+        continue;
       }
     }
     if (!matchesEquipmentFilter(video.equipment, criteria.equipment)) {
-      return false;
+      continue;
     }
-    if (q) {
-      const haystack = [
-        video.title,
-        video.channelTitle,
-        video.category,
-        video.difficulty,
-        ...video.tags,
-        ...video.muscleFocus,
-        ...video.equipment,
-      ]
-        .join(' ')
-        .toLowerCase();
-      if (!haystack.includes(q)) {
-        return false;
+
+    if (hasQuery) {
+      const score = scoreVideoSearchMatch(video, normalizedQuery);
+      if (score <= 0) {
+        continue;
       }
+      matched.push({ video, score, index });
+    } else {
+      matched.push({ video, score: 0, index });
     }
-    return true;
-  });
+  }
+
+  if (hasQuery) {
+    matched.sort((a, b) => b.score - a.score || a.index - b.index);
+  }
+
+  return matched.map((m) => m.video);
 }
 
 /**

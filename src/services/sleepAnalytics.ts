@@ -82,23 +82,46 @@ export interface OvernightDiagnosticItem {
   source?: 'sleep_log' | 'wearable';
 }
 
+export function formatSleepQualityLabel(rating: 1 | 2 | 3 | 4 | 5): string {
+  switch (rating) {
+    case 5:
+      return 'Refreshed';
+    case 4:
+      return 'Rested';
+    case 3:
+      return 'Steady';
+    case 2:
+      return 'Light';
+    default:
+      return 'Restless';
+  }
+}
+
+/**
+ * Computes a unified 0–100 Sleep Score for manual sleep logs by combining:
+ * - Duration vs. the 8h (480 min) target (up to 70 pts, with a gentle taper past 10h)
+ * - Subjective morning quality rating (1–5 scaled up to 30 pts)
+ * Clamped strictly to [0, 100] so manual and wearable nights share the exact same scale.
+ */
 export function computeEstimatedSleepScore(
   durationMin: number,
   subjectiveRating: 1 | 2 | 3 | 4 | 5
 ): number {
-  const safeDuration = Math.max(0, durationMin);
-  // 8h (480m) = 100 duration score; slight taper above 10h
-  let durationScore: number;
+  const safeDuration = Math.max(0, Number.isFinite(durationMin) ? durationMin : 0);
+  if (safeDuration === 0) return 0;
+
+  let durationPts: number;
   if (safeDuration <= DEFAULT_SLEEP_GOAL_MIN) {
-    durationScore = (safeDuration / DEFAULT_SLEEP_GOAL_MIN) * 100;
+    durationPts = (safeDuration / DEFAULT_SLEEP_GOAL_MIN) * 70;
   } else if (safeDuration <= 600) {
-    durationScore = 100;
+    durationPts = 70;
   } else {
-    durationScore = Math.max(70, 100 - ((safeDuration - 600) / 180) * 30);
+    durationPts = Math.max(50, 70 - ((safeDuration - 600) / 180) * 20);
   }
-  const qualityScore = subjectiveRating * 20;
-  const combined = Math.round(durationScore * 0.65 + qualityScore * 0.35);
-  return Math.max(15, Math.min(99, combined));
+
+  const clampedRating = Math.max(1, Math.min(5, Math.round(subjectiveRating)));
+  const qualityPts = (clampedRating / 5) * 30;
+  return Math.max(0, Math.min(100, Math.round(durationPts + qualityPts)));
 }
 
 export function getSleepScoreTier(score: number): SleepScoreTier {
@@ -647,7 +670,7 @@ export function deriveOvernightDiagnostics(
       id: 'low-subjective-quality',
       title: 'Low Morning Freshness',
       severity: 'watch',
-      metricValue: `${resolved.subjectiveRating}/5 quality rating`,
+      metricValue: `Sleep Score ${resolved.score}/100 · ${formatSleepQualityLabel(resolved.subjectiveRating)}`,
       explanation:
         'You rated this night low on subjective restfulness, a helpful recovery cue even when hours look fine.',
       tonightAction: 'Prioritize a cool, dark room and gentle recovery movement today.',

@@ -53,11 +53,13 @@ import { LogSleepSheet } from '../components/shared/LogSleepSheet';
 import { SomatraCalendar } from '../components/shared/SomatraCalendar';
 import {
   computeCircadianConsistency,
+  computeEstimatedSleepScore,
   computeSleepDebt7d,
   DEFAULT_SLEEP_GOAL_MIN,
   deriveOvernightDiagnostics,
   formatMinutesToHm,
   formatSignedMinutesToHm,
+  formatSleepQualityLabel,
   getSleepScoreTier,
   resolveNightSleep,
 } from '../services/sleepAnalytics';
@@ -719,7 +721,7 @@ const HealthSleepSection: React.FC<{
               {restorativePct !== null
                 ? `${restorativePct}%`
                 : selectedNight?.subjectiveRating != null
-                  ? `${selectedNight.subjectiveRating}/5`
+                  ? formatSleepQualityLabel(selectedNight.subjectiveRating)
                   : '—'}
             </p>
           </div>
@@ -1579,6 +1581,7 @@ const HealthTrainingSection: React.FC = () => {
     dailyWellness,
     vitalsTelemetry,
     sleepTelemetry,
+    manualSleepLog,
     hasTelemetry,
     hasSensor,
     videos,
@@ -1649,7 +1652,12 @@ const HealthTrainingSection: React.FC = () => {
   const hasReadiness = hasTelemetry && hasSensor('hrv') && vitalsTelemetry !== null;
   const readiness = vitalsTelemetry?.readinessScore ?? 0;
   const strain = vitalsTelemetry?.strainScore ?? 0;
-  const sleepScore = sleepTelemetry?.sleepScore ?? 0;
+  const sleepScore =
+    hasTelemetry && sleepTelemetry && sleepTelemetry.totalDurationMin > 0
+      ? Math.max(0, Math.min(100, Math.round(sleepTelemetry.sleepScore)))
+      : manualSleepLog && manualSleepLog.totalDurationMin > 0
+        ? computeEstimatedSleepScore(manualSleepLog.totalDurationMin, manualSleepLog.subjectiveRating)
+        : 0;
   const matchedVideo =
     videos.find((v) =>
       readiness >= 80

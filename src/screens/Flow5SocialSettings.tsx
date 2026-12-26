@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   ArrowLeft,
+  Bell,
   Bookmark,
   Check,
   CheckCircle2,
@@ -17,6 +18,7 @@ import {
   Play,
   Plus,
   QrCode,
+  RefreshCw,
   RotateCcw,
   Search,
   Server,
@@ -51,6 +53,7 @@ import type {
   FitnessGoalId,
   FitnessVideo,
   ScreenId,
+  WearableCategory,
 } from '../types/somatra';
 import { WorkoutCatalogCard } from './Flow2Discovery';
 import { SomatraLogo } from '../components/SomatraLogo';
@@ -1233,8 +1236,17 @@ export const Screen20SettingsPro: React.FC = () => {
     setActiveWearableId,
     connectWearable,
     disconnectWearable,
+    healthConnectAvailable,
+    healthConnectSyncing,
+    healthConnectLastSyncedAt,
+    healthConnectStatusMessage,
+    syncHealthConnect,
+    bleHrState,
+    disconnectBleHrSensor,
     selectedGoals,
     toggleGoal,
+    morningBriefPreferences,
+    updateMorningBriefPreferences,
     workoutLogs,
     sleepTelemetry,
     vitalsTelemetry,
@@ -1255,6 +1267,42 @@ export const Screen20SettingsPro: React.FC = () => {
   const [qrResult, setQrResult] = useState<QrSignInSessionResult | null>(null);
   const [qrError, setQrError] = useState<string | null>(null);
   const [exportedMsg, setExportedMsg] = useState<string | null>(null);
+  const [wearableSetupOpen, setWearableSetupOpen] = useState(false);
+  const [wearableCategoryFilter, setWearableCategoryFilter] = useState<'all' | WearableCategory>(
+    'all'
+  );
+  const [manualSyncFeedback, setManualSyncFeedback] = useState(false);
+
+  const activeWearableMeta = WEARABLE_PROVIDERS_CATALOG[activeWearableId];
+  const activeWearableCounts = countUnlockedCapabilities(activeWearableId);
+  const isBleConnected = bleHrState.status === 'connected';
+  const hasAnyConnectedWearable = hasTelemetry || isBleConnected;
+
+  const filteredSetupWearables = useMemo(() => {
+    if (wearableCategoryFilter === 'all') return WEARABLE_PROVIDER_ORDER;
+    return WEARABLE_PROVIDER_ORDER.filter(
+      (id) => WEARABLE_PROVIDERS_CATALOG[id].category === wearableCategoryFilter
+    );
+  }, [wearableCategoryFilter]);
+
+  const handleSyncConnectedWearable = async () => {
+    if (healthConnectAvailable) {
+      await syncHealthConnect({
+        wearableProvider: activeWearableId,
+        requestPermissionsIfNeeded: true,
+      });
+      return;
+    }
+    setManualSyncFeedback(true);
+    globalThis.setTimeout(() => setManualSyncFeedback(false), 1800);
+  };
+
+  const formattedLastSynced = useMemo(() => {
+    if (!healthConnectLastSyncedAt) return activeWearableMeta.lastSyncedLabel;
+    const parsed = new Date(healthConnectLastSyncedAt);
+    if (Number.isNaN(parsed.getTime())) return activeWearableMeta.lastSyncedLabel;
+    return `Synced ${parsed.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+  }, [healthConnectLastSyncedAt, activeWearableMeta.lastSyncedLabel]);
 
   const handleExportJson = () => {
     const payload = {
@@ -1314,80 +1362,232 @@ export const Screen20SettingsPro: React.FC = () => {
         </div>
       </div>
 
-      {/* Connected Wearables & Device Switcher */}
+      {/* Connected Wearables (Only Connected Devices + '+' Setup Trigger) */}
       <div className="space-y-3 rounded-3xl border border-white/10 bg-[#11141B] p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
             <h2 className="text-sm font-extrabold text-white">Connected Wearables</h2>
             <p className="text-xs text-slate-400">
               {isDemoMode
-                ? 'Demo Mode: tap any wearable to preview sensor capabilities.'
-                : isWearableConnected
-                  ? `Connected to ${WEARABLE_PROVIDERS_CATALOG[activeWearableId].name}.`
-                  : 'No wearable linked — connect a device to unlock continuous biometrics.'}
+                ? 'Demo Mode · active preview device'
+                : hasAnyConnectedWearable
+                  ? 'Active devices syncing health & workout biometrics'
+                  : 'Link a watch, ring, or heart-rate sensor'}
             </p>
           </div>
-          {!isDemoMode && isWearableConnected && (
-            <TactileButton
-              type="button"
-              onClick={disconnectWearable}
-              className="rounded-xl bg-[#EF233C]/15 px-3 py-1.5 text-xs font-bold text-[#EF233C] ring-1 ring-[#EF233C]/35"
-            >
-              Disconnect
-            </TactileButton>
-          )}
+          <TactileButton
+            type="button"
+            onClick={() => setWearableSetupOpen(true)}
+            aria-label="Connect wearable"
+            title="Connect wearable"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/8 text-white transition hover:border-white/25 hover:bg-white/14"
+          >
+            <Plus className="h-4.5 w-4.5 text-[#00F5A0]" />
+          </TactileButton>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          {WEARABLE_PROVIDER_ORDER.map((id) => {
-            const meta = WEARABLE_PROVIDERS_CATALOG[id];
-            const isActive = hasTelemetry && id === activeWearableId;
-            const counts = countUnlockedCapabilities(id);
-            return (
-              <TactileButton
-                key={id}
-                type="button"
-                onClick={() => {
-                  setActiveWearableId(id);
-                  if (!isDemoMode) connectWearable(id);
-                }}
-                className={`flex flex-col justify-between rounded-2xl border p-3.5 text-left transition ${
-                  isActive
-                    ? 'border-[#EF233C] bg-[#EF233C]/10'
-                    : 'border-white/8 bg-[#0A0C10]/70 hover:border-white/20'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <Watch
-                      className="h-4 w-4 shrink-0"
-                      style={{ color: isActive ? '#EF233C' : '#94A3B8' }}
-                    />
-                    <div>
-                      <h3 className="text-xs font-bold text-white sm:text-sm">{meta.name}</h3>
-                      <p className="text-[11px] text-slate-400">{meta.bridgeLabel}</p>
+        {hasAnyConnectedWearable ? (
+          <div className="space-y-2.5">
+            {hasTelemetry && (
+              <div className="rounded-2xl border border-[#EF233C]/40 bg-[#EF233C]/[0.07] p-3.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EF233C]/15 text-[#EF233C] ring-1 ring-[#EF233C]/30">
+                      <Watch className="h-4.5 w-4.5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="truncate text-sm font-bold text-white">
+                          {activeWearableMeta.name}
+                        </h3>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#00F5A0]/15 px-2 py-0.5 text-[10px] font-bold text-[#00F5A0] ring-1 ring-[#00F5A0]/30">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#00F5A0]" />
+                          {isDemoMode ? 'Demo Active' : 'Connected'}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 truncate text-[11px] text-slate-400">
+                        {activeWearableMeta.bridgeLabel} · {formattedLastSynced}
+                      </p>
                     </div>
                   </div>
-                  {isActive ? (
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-[#EF233C]" />
-                  ) : (
-                    <span className="rounded-full bg-white/8 px-2 py-0.5 text-[10px] font-bold text-slate-300">
-                      Connect
-                    </span>
-                  )}
                 </div>
 
-                <div className="mt-2.5 flex items-center justify-between border-t border-white/6 pt-2 font-mono-telemetry text-[10px] text-slate-400">
-                  <span>
-                    {counts.unlocked}/{counts.total} sensors
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/8 pt-2.5">
+                  <span className="font-mono-telemetry text-[11px] font-semibold text-slate-300">
+                    {activeWearableCounts.unlocked}/{activeWearableCounts.total} sensors active
                   </span>
-                  <span>{isActive ? 'Connected' : 'Ready'}</span>
+
+                  <div className="flex items-center gap-2">
+                    <TactileButton
+                      type="button"
+                      disabled={healthConnectSyncing}
+                      onClick={() => void handleSyncConnectedWearable()}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-white/8 px-3 py-1.5 text-[11px] font-bold text-slate-200 ring-1 ring-white/10 transition hover:bg-white/14 hover:text-white disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${healthConnectSyncing ? 'animate-spin' : ''}`}
+                      />
+                      {healthConnectSyncing
+                        ? 'Syncing…'
+                        : manualSyncFeedback
+                          ? 'Synced'
+                          : 'Sync'}
+                    </TactileButton>
+
+                    {!isDemoMode && isWearableConnected && (
+                      <TactileButton
+                        type="button"
+                        onClick={disconnectWearable}
+                        className="inline-flex min-h-[34px] items-center rounded-xl bg-[#EF233C]/15 px-3 py-1.5 text-[11px] font-bold text-[#EF233C] ring-1 ring-[#EF233C]/35 transition hover:bg-[#EF233C]/25"
+                      >
+                        Disconnect
+                      </TactileButton>
+                    )}
+                  </div>
                 </div>
-              </TactileButton>
-            );
-          })}
-        </div>
+
+                {healthConnectStatusMessage && (
+                  <p className="mt-2 text-[11px] text-slate-400">{healthConnectStatusMessage}</p>
+                )}
+              </div>
+            )}
+
+            {isBleConnected && (
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#0A0C10]/70 p-3.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h3 className="truncate text-sm font-bold text-white">
+                      {bleHrState.deviceName ?? 'Bluetooth HR Sensor'}
+                    </h3>
+                    <span className="rounded-full bg-[#00F5A0]/15 px-2 py-0.5 text-[10px] font-bold text-[#00F5A0]">
+                      Live BLE
+                    </span>
+                  </div>
+                  <p className="mt-0.5 font-mono-telemetry text-[11px] text-slate-400">
+                    {bleHrState.liveBpm !== null ? `${bleHrState.liveBpm} bpm` : 'Heart-rate strap'}
+                  </p>
+                </div>
+                <TactileButton
+                  type="button"
+                  onClick={() => void disconnectBleHrSensor()}
+                  className="inline-flex min-h-[34px] shrink-0 items-center rounded-xl bg-[#EF233C]/15 px-3 py-1.5 text-[11px] font-bold text-[#EF233C] ring-1 ring-[#EF233C]/35"
+                >
+                  Disconnect
+                </TactileButton>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="flex items-center gap-3 rounded-2xl border border-dashed border-white/12 bg-[#0A0C10]/60 px-4 py-3.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.05] text-slate-400">
+              <Watch className="h-4 w-4" />
+            </div>
+            <p className="text-xs leading-relaxed text-slate-400">
+              No wearable linked — tap <strong className="text-white">+</strong> to connect a device
+              and unlock continuous biometrics.
+            </p>
+          </div>
+        )}
       </div>
+
+      {/* Wearable Setup Flow Modal Sheet */}
+      <GlassBottomSheet
+        open={wearableSetupOpen}
+        onClose={() => setWearableSetupOpen(false)}
+        title="Connect a Wearable"
+        subtitle="Select your watch, smart ring, or sensor to sync continuous biometrics"
+        maxWidthClass="max-w-xl"
+      >
+        <div className="space-y-3.5">
+          {/* Category Filter Chips */}
+          <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+            {(
+              [
+                { id: 'all', label: 'All Devices' },
+                { id: 'watches', label: 'Watches' },
+                { id: 'rings_bands', label: 'Rings & Bands' },
+                { id: 'sensors', label: 'Sensors' },
+              ] as const
+            ).map((cat) => {
+              const selected = wearableCategoryFilter === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setWearableCategoryFilter(cat.id)}
+                  className={`min-h-[36px] shrink-0 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+                    selected
+                      ? 'bg-white text-[#0A0C10]'
+                      : 'border border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Supported Wearables List */}
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            {filteredSetupWearables.map((id) => {
+              const meta = WEARABLE_PROVIDERS_CATALOG[id];
+              const isActive = hasTelemetry && id === activeWearableId;
+              const counts = countUnlockedCapabilities(id);
+              return (
+                <TactileButton
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setActiveWearableId(id);
+                    if (!isDemoMode) connectWearable(id);
+                    setWearableSetupOpen(false);
+                  }}
+                  className={`flex flex-col justify-between rounded-2xl border p-3.5 text-left transition ${
+                    isActive
+                      ? 'border-[#EF233C] bg-[#EF233C]/10'
+                      : 'border-white/10 bg-[#0A0C10]/80 hover:border-white/25 hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <Watch
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: isActive ? '#EF233C' : '#94A3B8' }}
+                      />
+                      <div className="min-w-0">
+                        <h3 className="truncate text-xs font-bold text-white sm:text-sm">
+                          {meta.name}
+                        </h3>
+                        <p className="truncate text-[11px] text-slate-400">{meta.bridgeLabel}</p>
+                      </div>
+                    </div>
+                    {isActive ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-[#EF233C]" />
+                    ) : (
+                      <span className="shrink-0 rounded-full bg-white/8 px-2.5 py-0.5 text-[10px] font-bold text-slate-200">
+                        Connect
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="mt-2 line-clamp-2 text-[11px] leading-relaxed text-slate-400">
+                    {meta.description}
+                  </p>
+
+                  <div className="mt-2.5 flex items-center justify-between border-t border-white/6 pt-2 font-mono-telemetry text-[10px] text-slate-400">
+                    <span>
+                      {counts.unlocked}/{counts.total} sensors
+                    </span>
+                    <span className={isActive ? 'font-bold text-[#00F5A0]' : ''}>
+                      {isActive ? 'Connected' : meta.badge}
+                    </span>
+                  </div>
+                </TactileButton>
+              );
+            })}
+          </div>
+        </div>
+      </GlassBottomSheet>
 
       {/* Fitness Goals */}
       <div className="space-y-3 rounded-3xl border border-white/10 bg-[#11141B] p-5">
@@ -1416,6 +1616,106 @@ export const Screen20SettingsPro: React.FC = () => {
             );
           })}
         </div>
+      </div>
+
+      {/* Morning Readiness Brief Preferences */}
+      <div className="space-y-3 rounded-3xl border border-white/10 bg-[#11141B] p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#00F5A0]/12 text-[#00F5A0] ring-1 ring-[#00F5A0]/25">
+              <Sparkles className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-extrabold text-white">Morning Readiness Brief</h2>
+                {!isPro && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#EF233C]/15 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#EF233C] ring-1 ring-[#EF233C]/35">
+                    <Crown className="h-2.5 w-2.5 shrink-0" />
+                    PRO
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Control automatic once-a-day brief generation when your sleep syncs or is logged.
+              </p>
+            </div>
+          </div>
+
+          {!isPro && (
+            <TactileButton
+              type="button"
+              onClick={() => openProPaywall('AI Morning Readiness Brief')}
+              className="rounded-full bg-[#EF233C]/15 px-3 py-1.5 text-[11px] font-extrabold text-[#EF233C] ring-1 ring-[#EF233C]/35 transition hover:bg-[#EF233C]/25"
+            >
+              Unlock with Pro
+            </TactileButton>
+          )}
+        </div>
+
+        {isPro && (
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={morningBriefPreferences.enabled}
+              onClick={() =>
+                updateMorningBriefPreferences({ enabled: !morningBriefPreferences.enabled })
+              }
+              className="flex min-h-[52px] w-full items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-[#0A0C10]/75 px-4 py-3 text-left transition hover:border-white/15"
+            >
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white sm:text-sm">Auto-generate on sleep sync</p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
+                  Automatically create today&apos;s brief as soon as wearable or manual sleep is saved.
+                </p>
+              </div>
+              <span
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 ${
+                  morningBriefPreferences.enabled ? 'bg-[#EF233C]' : 'bg-[#1E2430]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                    morningBriefPreferences.enabled ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={morningBriefPreferences.notifyWhenReady}
+              onClick={() =>
+                updateMorningBriefPreferences({
+                  notifyWhenReady: !morningBriefPreferences.notifyWhenReady,
+                })
+              }
+              className="flex min-h-[52px] w-full items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-[#0A0C10]/75 px-4 py-3 text-left transition hover:border-white/15"
+            >
+              <div className="min-w-0">
+                <p className="inline-flex items-center gap-1.5 text-xs font-bold text-white sm:text-sm">
+                  <Bell className="h-3.5 w-3.5 shrink-0 text-slate-300" />
+                  Notify when brief is ready
+                </p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
+                  Opt in to receive a notification once your morning brief finishes generating.
+                </p>
+              </div>
+              <span
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 ${
+                  morningBriefPreferences.notifyWhenReady ? 'bg-[#EF233C]' : 'bg-[#1E2430]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                    morningBriefPreferences.notifyWhenReady ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Account, Baseline & Privacy */}

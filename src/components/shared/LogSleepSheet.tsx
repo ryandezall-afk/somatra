@@ -250,9 +250,10 @@ export const LogSleepSheet: React.FC<LogSleepSheetProps> = ({
                   </strong>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <span className="text-slate-400">Est. Score:</span>
+                  <span className="text-slate-400">Sleep Score:</span>
                   <span className="rounded-md bg-white/10 px-2 py-0.5 font-mono-telemetry font-extrabold text-white">
                     {estimatedScore}
+                    <span className="text-[10px] font-semibold text-slate-400">/100</span>
                   </span>
                 </div>
               </div>
@@ -260,7 +261,7 @@ export const LogSleepSheet: React.FC<LogSleepSheetProps> = ({
               {/* Sleep Quality 1-5 Stars */}
               <div>
                 <label className="mb-1.5 block text-xs font-bold text-slate-300">
-                  Sleep Quality (1–5)
+                  Morning Freshness
                 </label>
                 <div className="grid grid-cols-5 gap-2">
                   {([1, 2, 3, 4, 5] as const).map((val) => {

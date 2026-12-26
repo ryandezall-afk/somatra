@@ -1,17 +1,24 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Bluetooth,
+  Check,
   CheckCircle2,
+  Clock,
+  Droplets,
+  Dumbbell,
   Flame,
   Gauge,
   Heart,
   ListVideo,
   Maximize2,
   Minimize2,
+  Minus,
+  Moon,
   Pause,
   PictureInPicture2,
   Play,
+  Plus,
   RefreshCw,
   RotateCcw,
   RotateCw,
@@ -19,6 +26,7 @@ import {
   SkipForward,
   Sparkles,
   Square,
+  Star,
   Timer,
   Tv,
   UserCheck,
@@ -33,7 +41,13 @@ import { useSomatra } from '../state/SomatraContext';
 import {
   formatClockTimer,
   formatDurationLabel,
+  getLocalDateKey,
 } from '../services/youtubeCatalog';
+import {
+  computeEstimatedSleepScore,
+  formatMinutesToHm,
+  SLEEP_QUICK_TAGS,
+} from '../services/sleepAnalytics';
 import { WEARABLE_PROVIDERS_CATALOG } from '../services/wearableAdapter';
 import {
   computeTrainingLoad,
@@ -41,7 +55,7 @@ import {
   EFFORT_LEVEL_LIST,
   EFFORT_LEVEL_META,
 } from '../services/workoutMetrics';
-import type { WorkoutCategory } from '../types/somatra';
+import type { SleepTag, WorkoutCategory } from '../types/somatra';
 import {
   UniversalYouTubePlayer,
   type UniversalYouTubePlayerHandle,
@@ -1800,12 +1814,33 @@ export const Screen11PostWorkoutSummary: React.FC = () => {
   );
 };
 
+function calcQuickSleepDurationMin(bedtime: string, wakeTime: string): number {
+  const [bH, bM] = bedtime.split(':').map(Number);
+  const [wH, wM] = wakeTime.split(':').map(Number);
+  const bedMin = (Number.isFinite(bH) ? bH : 23) * 60 + (Number.isFinite(bM) ? bM : 0);
+  const wakeMin = (Number.isFinite(wH) ? wH : 7) * 60 + (Number.isFinite(wM) ? wM : 0);
+  const diff = wakeMin >= bedMin ? wakeMin - bedMin : 1440 - bedMin + wakeMin;
+  return Math.max(30, Math.min(960, diff));
+}
+
 /**
  * SCREEN 12: Manual / Quick Log Draggable Bottom Sheet
+ * Supports logging Workouts, Sleep (with unified 0–100 Sleep Score), and Hydration.
  */
 export const Screen12QuickLogSheet: React.FC = () => {
-  const { isQuickLogSheetOpen, setQuickLogSheetOpen, addManualWorkoutLog } = useSomatra();
+  const {
+    isQuickLogSheetOpen,
+    setQuickLogSheetOpen,
+    addManualWorkoutLog,
+    manualSleepLog,
+    saveManualSleepLog,
+    dailyWellness,
+    addHydrationMl,
+  } = useSomatra();
 
+  const [activeTab, setActiveTab] = useState<'workout' | 'sleep' | 'hydration'>('workout');
+
+  // Workout tab state
   const [title, setTitle] = useState('Outdoor Zone 2 Tempo Run');
   const [category, setCategory] = useState<WorkoutCategory>('Cardio');
   const [durationMin, setDurationMin] = useState(35);
@@ -1814,7 +1849,46 @@ export const Screen12QuickLogSheet: React.FC = () => {
   const [rpe, setRpe] = useState(6);
   const [notes, setNotes] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  // Sleep tab state
+  const [bedtime, setBedtime] = useState(manualSleepLog?.bedtime ?? '23:00');
+  const [wakeTime, setWakeTime] = useState(manualSleepLog?.wakeTime ?? '07:00');
+  const [sleepRating, setSleepRating] = useState<1 | 2 | 3 | 4 | 5>(
+    manualSleepLog?.subjectiveRating ?? 4
+  );
+  const [sleepTags, setSleepTags] = useState<SleepTag[]>(
+    manualSleepLog?.tags ? [...manualSleepLog.tags] : []
+  );
+
+  // Hydration tab state
+  const [customHydrationInput, setCustomHydrationInput] = useState('350');
+
+  useEffect(() => {
+    if (!isQuickLogSheetOpen) return;
+    if (manualSleepLog) {
+      setBedtime(manualSleepLog.bedtime);
+      setWakeTime(manualSleepLog.wakeTime);
+      setSleepRating(manualSleepLog.subjectiveRating);
+      setSleepTags(manualSleepLog.tags ? [...manualSleepLog.tags] : []);
+    }
+  }, [isQuickLogSheetOpen, manualSleepLog]);
+
+  const sleepDurationMin = useMemo(
+    () => calcQuickSleepDurationMin(bedtime, wakeTime),
+    [bedtime, wakeTime]
+  );
+  const estimatedSleepScore = useMemo(
+    () => computeEstimatedSleepScore(sleepDurationMin, sleepRating),
+    [sleepDurationMin, sleepRating]
+  );
+
+  const hydrationMl = dailyWellness?.hydrationMl ?? 0;
+  const hydrationGoalMl = dailyWellness?.hydrationGoalMl ?? 2500;
+  const hydrationPct = Math.min(
+    100,
+    Math.round((hydrationMl / Math.max(1, hydrationGoalMl)) * 100)
+  );
+
+  const handleSubmitWorkout = (e: React.FormEvent) => {
     e.preventDefault();
     const parsedHr = avgHrInput.trim() ? Number(avgHrInput) : null;
     addManualWorkoutLog({
@@ -1828,32 +1902,87 @@ export const Screen12QuickLogSheet: React.FC = () => {
     });
   };
 
+  const handleSubmitSleep = (e: React.FormEvent) => {
+    e.preventDefault();
+    saveManualSleepLog({
+      sessionDate: getLocalDateKey(),
+      bedtime,
+      wakeTime,
+      subjectiveRating: sleepRating,
+      tags: sleepTags,
+    });
+    setQuickLogSheetOpen(false);
+  };
+
+  const handleAddCustomHydration = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = Number(customHydrationInput);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      addHydrationMl(Math.round(parsed));
+    }
+  };
+
+  const toggleSleepTag = (tag: SleepTag) => {
+    setSleepTags((prev) => (prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]));
+  };
+
   return (
     <GlassBottomSheet
       open={isQuickLogSheetOpen}
       onClose={() => setQuickLogSheetOpen(false)}
-      title="Manual / Quick Workout Log"
-      subtitle="Log off-app gym lifts, runs, or mobility sessions to keep Strain & Recovery accurate"
+      title="Quick Log"
+      subtitle="Log workouts, sleep, or hydration in seconds"
     >
-      <form onSubmit={handleSubmit} className="space-y-3.5">
-        <div>
-          <label className="mb-1 block text-xs font-semibold text-slate-300">
-            Session Title
-          </label>
-          <input
-            type="text"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            required
-            className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3.5 py-2.5 text-sm text-white focus:border-[#00F5A0] focus:outline-none"
-          />
-        </div>
+      {/* 3-Tab Segmented Switcher */}
+      <div className="mb-4 grid grid-cols-3 gap-1.5 rounded-2xl border border-white/10 bg-[#0A0C10] p-1">
+        {(
+          [
+            { id: 'workout', label: 'Workout', icon: Dumbbell },
+            { id: 'sleep', label: 'Sleep', icon: Moon },
+            { id: 'hydration', label: 'Hydration', icon: Droplets },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-bold transition ${
+                isActive
+                  ? 'bg-white text-[#0A0C10] shadow-sm'
+                  : 'text-slate-400 hover:bg-white/[0.05] hover:text-white'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
 
-        <div>
-          <label className="mb-1 block text-xs font-semibold text-slate-300">Modality</label>
-          <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar sm:flex-wrap">
-            {(['Strength', 'HIIT', 'Cardio', 'Yoga', 'Mobility', 'Meditation'] as WorkoutCategory[]).map(
-              (cat) => (
+      {activeTab === 'workout' && (
+        <form onSubmit={handleSubmitWorkout} className="space-y-3.5">
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-300">
+              Session Title
+            </label>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required
+              className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3.5 py-2.5 text-sm text-white focus:border-[#00F5A0] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-300">Modality</label>
+            <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar sm:flex-wrap">
+              {(
+                ['Strength', 'HIIT', 'Cardio', 'Yoga', 'Mobility', 'Meditation'] as WorkoutCategory[]
+              ).map((cat) => (
                 <button
                   key={cat}
                   type="button"
@@ -1866,98 +1995,305 @@ export const Screen12QuickLogSheet: React.FC = () => {
                 >
                   {cat}
                 </button>
-              )
-            )}
+              ))}
+            </div>
           </div>
-        </div>
 
-        <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-3 gap-2.5">
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-slate-400">
+                Duration (min)
+              </label>
+              <input
+                type="number"
+                min={5}
+                max={240}
+                value={durationMin}
+                onChange={(e) => setDurationMin(Number(e.target.value))}
+                className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3 py-2 font-mono-telemetry text-sm text-white"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-slate-400">
+                Calories (kcal)
+              </label>
+              <input
+                type="number"
+                min={10}
+                max={2500}
+                value={calories}
+                onChange={(e) => setCalories(Number(e.target.value))}
+                className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3 py-2 font-mono-telemetry text-sm text-white"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-slate-400">
+                Avg HR (optional)
+              </label>
+              <input
+                type="number"
+                min={50}
+                max={210}
+                placeholder="—"
+                value={avgHrInput}
+                onChange={(e) => setAvgHrInput(e.target.value)}
+                className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3 py-2 font-mono-telemetry text-sm text-white placeholder:text-slate-600"
+              />
+            </div>
+          </div>
+
           <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-400">
-              Duration (min)
-            </label>
+            <div className="flex justify-between text-xs">
+              <span className="font-semibold text-slate-300">Effort (RPE)</span>
+              <span className="font-mono-telemetry font-bold text-[#00F5A0]">{rpe} / 10</span>
+            </div>
             <input
-              type="number"
-              min={5}
-              max={240}
-              value={durationMin}
-              onChange={(e) => setDurationMin(Number(e.target.value))}
-              className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3 py-2 font-mono-telemetry text-sm text-white"
+              type="range"
+              min={1}
+              max={10}
+              value={rpe}
+              onChange={(e) => setRpe(Number(e.target.value))}
+              className="somatra-range mt-1.5 w-full"
             />
           </div>
+
           <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-400">
-              Calories (kcal)
+            <label className="mb-1 block text-xs font-semibold text-slate-300">
+              Session Notes (optional)
             </label>
             <input
-              type="number"
-              min={10}
-              max={2500}
-              value={calories}
-              onChange={(e) => setCalories(Number(e.target.value))}
-              className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3 py-2 font-mono-telemetry text-sm text-white"
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="PR on 24kg kettlebell swings..."
+              className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3.5 py-2 text-xs text-white placeholder:text-slate-500"
             />
           </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <TactileButton
+              type="button"
+              onClick={() => setQuickLogSheetOpen(false)}
+              className="rounded-xl bg-white/8 px-4 py-2.5 text-xs font-bold text-slate-300"
+            >
+              Cancel
+            </TactileButton>
+            <TactileButton
+              type="submit"
+              className="rounded-xl grad-activity px-5 py-2.5 text-xs font-extrabold text-[#07090E]"
+            >
+              Save Workout Log
+            </TactileButton>
+          </div>
+        </form>
+      )}
+
+      {activeTab === 'sleep' && (
+        <form onSubmit={handleSubmitSleep} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+                <Clock className="h-3.5 w-3.5 text-slate-400" />
+                Bedtime
+              </label>
+              <input
+                type="time"
+                value={bedtime}
+                onChange={(e) => setBedtime(e.target.value)}
+                required
+                className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3 py-2.5 font-mono-telemetry text-sm text-white focus:border-violet-400 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+                <Clock className="h-3.5 w-3.5 text-slate-400" />
+                Wake Time
+              </label>
+              <input
+                type="time"
+                value={wakeTime}
+                onChange={(e) => setWakeTime(e.target.value)}
+                required
+                className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3 py-2.5 font-mono-telemetry text-sm text-white focus:border-violet-400 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Live Duration + Unified 0–100 Sleep Score Preview */}
+          <div className="flex items-center justify-between rounded-xl border border-white/10 bg-[#0A0C10] px-3.5 py-2.5 text-xs">
+            <div>
+              <span className="text-slate-400">Duration: </span>
+              <strong className="font-mono-telemetry text-white">
+                {formatMinutesToHm(sleepDurationMin)}
+              </strong>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-400">Sleep Score:</span>
+              <span className="rounded-md bg-violet-500/20 px-2 py-0.5 font-mono-telemetry font-extrabold text-white ring-1 ring-violet-400/35">
+                {estimatedSleepScore}
+                <span className="text-[10px] font-semibold text-violet-200">/100</span>
+              </span>
+            </div>
+          </div>
+
           <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-400">
-              Avg HR (optional)
+            <label className="mb-1.5 block text-xs font-semibold text-slate-300">
+              Morning Freshness
             </label>
-            <input
-              type="number"
-              min={50}
-              max={210}
-              placeholder="—"
-              value={avgHrInput}
-              onChange={(e) => setAvgHrInput(e.target.value)}
-              className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3 py-2 font-mono-telemetry text-sm text-white placeholder:text-slate-600"
-            />
+            <div className="grid grid-cols-5 gap-2">
+              {([1, 2, 3, 4, 5] as const).map((val) => {
+                const active = sleepRating === val;
+                return (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setSleepRating(val)}
+                    className={`flex min-h-[44px] items-center justify-center gap-1 rounded-xl border text-xs font-extrabold transition ${
+                      active
+                        ? 'grad-sleep border-violet-400/60 text-white shadow-md shadow-violet-500/25'
+                        : 'border-white/10 bg-white/[0.04] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Star
+                      className="h-3.5 w-3.5"
+                      fill={sleepRating >= val ? 'currentColor' : 'none'}
+                    />
+                    {val}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-slate-300">
+              Quick Tags <span className="font-normal text-slate-500">(optional)</span>
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {SLEEP_QUICK_TAGS.map((tag) => {
+                const selected = sleepTags.includes(tag);
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => toggleSleepTag(tag)}
+                    className={`rounded-full border px-3 py-1.5 text-[11px] font-bold transition ${
+                      selected
+                        ? 'border-violet-400/60 bg-violet-500/20 text-white'
+                        : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {tag}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <TactileButton
+              type="button"
+              onClick={() => setQuickLogSheetOpen(false)}
+              className="rounded-xl bg-white/8 px-4 py-2.5 text-xs font-bold text-slate-300"
+            >
+              Cancel
+            </TactileButton>
+            <TactileButton
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-xl grad-sleep px-5 py-2.5 text-xs font-extrabold text-white"
+            >
+              <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+              Save Sleep Log
+            </TactileButton>
+          </div>
+        </form>
+      )}
+
+      {activeTab === 'hydration' && (
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-white/10 bg-[#0A0C10] p-4">
+            <div className="flex items-baseline justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                  Today&apos;s Hydration
+                </p>
+                <p className="mt-1 font-mono-telemetry text-2xl font-extrabold text-white">
+                  <AnimatedNumber value={hydrationMl} suffix=" ml" />
+                </p>
+              </div>
+              <span className="font-mono-telemetry text-xs font-bold text-slate-400">
+                {hydrationPct}% of {hydrationGoalMl} ml
+              </span>
+            </div>
+            <div className="mt-3 h-2 overflow-hidden rounded-full bg-white/[0.08]">
+              <motion.div
+                initial={{ width: 0 }}
+                animate={{ width: `${hydrationPct}%` }}
+                transition={SOMATRA_SPRING}
+                className="h-full rounded-full bg-gradient-to-r from-sky-400 to-cyan-300"
+              />
+            </div>
+          </div>
+
+          <div>
+            <p className="mb-2 text-xs font-semibold text-slate-300">Quick Add</p>
+            <div className="grid grid-cols-4 gap-2">
+              {[250, 500, 750].map((amount) => (
+                <TactileButton
+                  key={amount}
+                  type="button"
+                  onClick={() => addHydrationMl(amount)}
+                  className="flex min-h-[46px] items-center justify-center gap-1 rounded-xl border border-sky-400/30 bg-sky-500/12 px-2 py-2.5 font-mono-telemetry text-xs font-extrabold text-sky-200 transition hover:bg-sky-500/20"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {amount}
+                </TactileButton>
+              ))}
+              <TactileButton
+                type="button"
+                onClick={() => addHydrationMl(-250)}
+                className="flex min-h-[46px] items-center justify-center gap-1 rounded-xl border border-white/10 bg-white/[0.04] px-2 py-2.5 font-mono-telemetry text-xs font-bold text-slate-300 transition hover:bg-white/10"
+              >
+                <Minus className="h-3.5 w-3.5" />
+                250
+              </TactileButton>
+            </div>
+          </div>
+
+          <form onSubmit={handleAddCustomHydration} className="flex items-end gap-2">
+            <div className="flex-1">
+              <label className="mb-1 block text-xs font-semibold text-slate-300">
+                Custom Amount (ml)
+              </label>
+              <input
+                type="number"
+                min={25}
+                max={2000}
+                step={25}
+                value={customHydrationInput}
+                onChange={(e) => setCustomHydrationInput(e.target.value)}
+                className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3.5 py-2.5 font-mono-telemetry text-sm text-white focus:border-sky-400 focus:outline-none"
+              />
+            </div>
+            <TactileButton
+              type="submit"
+              className="min-h-[44px] shrink-0 rounded-xl bg-sky-400 px-4 py-2.5 text-xs font-extrabold text-[#07090E] hover:bg-sky-300"
+            >
+              Add Water
+            </TactileButton>
+          </form>
+
+          <div className="flex justify-end pt-1">
+            <TactileButton
+              type="button"
+              onClick={() => setQuickLogSheetOpen(false)}
+              className="rounded-xl bg-white px-5 py-2.5 text-xs font-extrabold text-[#0A0C10]"
+            >
+              Done
+            </TactileButton>
           </div>
         </div>
-
-        <div>
-          <div className="flex justify-between text-xs">
-            <span className="font-semibold text-slate-300">Effort (RPE)</span>
-            <span className="font-mono-telemetry font-bold text-[#00F5A0]">{rpe} / 10</span>
-          </div>
-          <input
-            type="range"
-            min={1}
-            max={10}
-            value={rpe}
-            onChange={(e) => setRpe(Number(e.target.value))}
-            className="somatra-range mt-1.5 w-full"
-          />
-        </div>
-
-        <div>
-          <label className="mb-1 block text-xs font-semibold text-slate-300">
-            Session Notes (optional)
-          </label>
-          <input
-            type="text"
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="PR on 24kg kettlebell swings..."
-            className="w-full rounded-xl border border-white/10 bg-[#07090E] px-3.5 py-2 text-xs text-white placeholder:text-slate-500"
-          />
-        </div>
-
-        <div className="flex justify-end gap-2 pt-2">
-          <TactileButton
-            type="button"
-            onClick={() => setQuickLogSheetOpen(false)}
-            className="rounded-xl bg-white/8 px-4 py-2.5 text-xs font-bold text-slate-300"
-          >
-            Cancel
-          </TactileButton>
-          <TactileButton
-            type="submit"
-            className="rounded-xl grad-activity px-5 py-2.5 text-xs font-extrabold text-[#07090E]"
-          >
-            Save Workout Log
-          </TactileButton>
-        </div>
-      </form>
+      )}
     </GlassBottomSheet>
   );
 };

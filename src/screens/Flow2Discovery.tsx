@@ -19,7 +19,6 @@ import {
   ListPlus,
   Loader2,
   Lock,
-  Moon,
   Play,
   Plus,
   RefreshCw,
@@ -29,10 +28,8 @@ import {
   Trash2,
   UserCheck,
   UserPlus,
-  Watch,
   X,
   Youtube,
-  Zap,
 } from 'lucide-react';
 import { useSomatra } from '../state/SomatraContext';
 import {
@@ -56,11 +53,18 @@ import {
   formatCuratedDateLabel,
 } from '../services/curatedSessions';
 import {
+  BODY_FOCUS_QUICK_FILTERS,
+  getCompactCardTagPills,
+  mergeVideoTagsIntoVideos,
+  resolveVideoTags,
+} from '../services/videoTags';
+import {
   CREATOR_CACHE_TTL_DAYS,
   loadCreatorProfileVideos,
 } from '../services/fitnessSync';
 import { WEARABLE_PROVIDERS_CATALOG } from '../services/wearableAdapter';
 import type {
+  BodyFocusQuickFilter,
   CreatorCacheEntry,
   CuratedDailySession,
   FitnessVideo,
@@ -70,13 +74,14 @@ import type {
 import {
   AnimatedNumber,
   GlassBottomSheet,
-  GlowingRing,
   ShimmerSkeleton,
   SOMATRA_SPRING,
   StaggerItem,
   StaggerList,
   TactileButton,
 } from '../components/motion/MotionPrimitives';
+import { MorningReadinessBriefCard } from '../components/home/MorningReadinessBriefCard';
+import { HomeMetricsGrid } from '../components/home/HomeMetricsGrid';
 
 const CATEGORIES: Array<WorkoutCategory | 'All'> = [
   'All',
@@ -153,6 +158,8 @@ export const WorkoutCatalogCard: React.FC<{
   onToggleFollow,
   hideCreatorFollow = false,
 }) => {
+  const compactTagPills = useMemo(() => getCompactCardTagPills(resolveVideoTags(video)), [video]);
+
   return (
     <motion.div
       layoutId={`workout-card-${video.id}`}
@@ -278,6 +285,18 @@ export const WorkoutCatalogCard: React.FC<{
           >
             {video.title}
           </h3>
+          {compactTagPills.length > 0 && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              {compactTagPills.map((pill) => (
+                <span
+                  key={pill}
+                  className="inline-flex max-w-full truncate rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] font-semibold text-slate-300 ring-1 ring-white/10"
+                >
+                  {pill}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="mt-auto flex items-center justify-between gap-2 border-t border-white/6 pt-3">
@@ -415,10 +434,6 @@ export const CuratedSessionCard: React.FC<{
 export const Screen05Home: React.FC = () => {
   const {
     todayPlatformSessions,
-    sleepTelemetry,
-    manualSleepLog,
-    vitalsTelemetry,
-    dailyWellness,
     activeWearableId,
     hasTelemetry,
     workoutLogs,
@@ -430,8 +445,6 @@ export const Screen05Home: React.FC = () => {
     saveCuratedSessionToLibrary,
     openPlatformSessionDetail,
   } = useSomatra();
-
-  const todayKey = useMemo(() => getLocalDateKey(), []);
 
   const [carouselIndex, setCarouselIndex] = useState(0);
   const [carouselPaused, setCarouselPaused] = useState(false);
@@ -449,6 +462,7 @@ export const Screen05Home: React.FC = () => {
       query: '',
       category: 'All',
       contentType: 'sessions',
+      bodyFocusFilter: 'all',
       difficulty: 'All',
       lengthRange: 'any',
       maxDurationMin: null,
@@ -493,17 +507,7 @@ export const Screen05Home: React.FC = () => {
     setCarouselPaused(false);
   };
 
-  const readiness = hasTelemetry ? (vitalsTelemetry?.readinessScore ?? null) : null;
-  const sleepScore = hasTelemetry ? (sleepTelemetry?.sleepScore ?? null) : null;
-  const hrv = hasTelemetry ? (vitalsTelemetry?.hrvMs ?? null) : null;
   const wearable = WEARABLE_PROVIDERS_CATALOG[activeWearableId];
-
-  const todayActiveCalories = useMemo(() => {
-    if (hasTelemetry && dailyWellness) return dailyWellness.activeCalories;
-    return workoutLogs
-      .filter((l) => l.completedAt.slice(0, 10) === todayKey)
-      .reduce((acc, l) => acc + l.caloriesBurned, 0);
-  }, [hasTelemetry, dailyWellness, workoutLogs, todayKey]);
 
   // 7-day consistency indicators computed from REAL workoutLogs
   const last7DaysActivity = useMemo(() => {
@@ -523,155 +527,35 @@ export const Screen05Home: React.FC = () => {
     setSavedCuratedIds((prev) => ({ ...prev, [item.id]: true }));
   };
 
-  const manualSleepLabel = manualSleepLog
-    ? `${Math.floor(manualSleepLog.totalDurationMin / 60)}h ${manualSleepLog.totalDurationMin % 60}m · ${manualSleepLog.subjectiveRating}/5`
-    : null;
-
   return (
     <div className="space-y-6">
-      {/* Top Readiness & Sleep Pill Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-xs font-semibold text-slate-400">
-            {hasTelemetry
-              ? `Synced with ${wearable.name} · ${wearable.lastSyncedLabel}`
-              : 'No wearable connected · Workouts & manual logs sync to Supabase'}
-          </p>
-          <h1 className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+      {/* Clean Header Row + Inline Circular Quick Log (+) Button */}
+      <div className="space-y-0.5">
+        <p className="truncate text-xs font-semibold text-slate-400">
+          {hasTelemetry
+            ? `Synced with ${wearable.name} · ${wearable.lastSyncedLabel}`
+            : 'No wearable connected · Workouts & manual logs sync to Supabase'}
+        </p>
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="min-w-0 truncate text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
             {hasTelemetry ? "Today's Readiness" : "Today's Training Hub"}
           </h1>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <TactileButton
-            type="button"
-            onClick={() => navigateTo('21_sleep_overview')}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-violet-400/30 bg-violet-500/12 px-3.5 py-2 text-xs font-bold text-violet-200"
-          >
-            <Moon className="h-3.5 w-3.5 text-violet-400" />
-            Sleep{' '}
-            {sleepScore !== null ? (
-              <AnimatedNumber value={sleepScore} className="text-white" />
-            ) : (
-              <span className="font-mono-telemetry text-white">
-                {manualSleepLog ? `${manualSleepLog.subjectiveRating}/5` : '—'}
-              </span>
-            )}
-          </TactileButton>
-
-          {hasTelemetry ? (
-            <TactileButton
-              type="button"
-              onClick={() => navigateTo('15_recovery_strain')}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-amber-400/30 bg-amber-500/12 px-3.5 py-2 text-xs font-bold text-amber-200"
-            >
-              <Zap className="h-3.5 w-3.5 text-amber-400" />
-              Readiness <AnimatedNumber value={readiness ?? 0} className="text-white" />
-            </TactileButton>
-          ) : (
-            <TactileButton
-              type="button"
-              onClick={() => navigateTo('20_settings_pro')}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-[#EF233C]/35 bg-[#EF233C]/12 px-3.5 py-2 text-xs font-bold text-[#EF233C]"
-            >
-              <Watch className="h-3.5 w-3.5" />
-              Connect Wearable
-            </TactileButton>
-          )}
 
           <TactileButton
             type="button"
             onClick={() => setQuickLogSheetOpen(true)}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-white/8 px-3.5 py-2 text-xs font-bold text-white ring-1 ring-white/12 hover:bg-white/14"
+            aria-label="Quick Log"
+            title="Quick Log"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/12 bg-white/8 text-white transition hover:border-white/25 hover:bg-white/14 sm:h-11 sm:w-11"
           >
-            <Plus className="h-3.5 w-3.5 text-[#00F5A0]" />
-            Quick Log
+            <Plus className="h-5 w-5 text-[#00F5A0]" />
           </TactileButton>
         </div>
       </div>
 
-      {/* Triple Ring Overview + Real Streak Card */}
-      <div className="grid gap-4 md:grid-cols-12">
-        <div className="grid grid-cols-3 gap-2 rounded-3xl somatra-card p-2.5 sm:gap-3 sm:p-5 md:col-span-7 lg:col-span-8">
-          <TactileButton
-            type="button"
-            onClick={() => navigateTo('14_performance')}
-            className="flex min-w-0 flex-col items-center justify-center rounded-2xl bg-white/[0.02] px-2 py-3 hover:bg-white/[0.04] sm:p-3"
-          >
-            <GlowingRing
-              value={Math.min(100, Math.round((todayActiveCalories / 650) * 100))}
-              size={84}
-              strokeWidth={6}
-              domain="activity"
-            />
-            <span className="mt-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">
-              MOVE
-            </span>
-            <p className="mt-0.5 max-w-full truncate font-mono-telemetry text-[11px] font-bold text-[#00F5A0] sm:text-xs">
-              <AnimatedNumber value={todayActiveCalories} suffix=" kcal" />
-            </p>
-          </TactileButton>
-
-          <TactileButton
-            type="button"
-            onClick={() => navigateTo('21_sleep_overview')}
-            className="flex min-w-0 flex-col items-center justify-center rounded-2xl bg-white/[0.02] px-2 py-3 hover:bg-white/[0.04] sm:p-3"
-          >
-            <GlowingRing
-              value={
-                sleepScore !== null
-                  ? sleepScore
-                  : manualSleepLog
-                    ? manualSleepLog.subjectiveRating * 20
-                    : 0
-              }
-              size={84}
-              strokeWidth={6}
-              domain="sleep"
-              centerContent={
-                sleepScore === null ? (
-                  <span className="font-mono-telemetry text-lg font-extrabold leading-none text-white">
-                    {manualSleepLog ? `${manualSleepLog.subjectiveRating}/5` : '—'}
-                  </span>
-                ) : undefined
-              }
-            />
-            <span className="mt-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">
-              SLEEP
-            </span>
-            <p className="mt-0.5 max-w-full truncate font-mono-telemetry text-[11px] font-bold text-violet-300 sm:text-xs">
-              {sleepTelemetry
-                ? `${Math.floor(sleepTelemetry.totalDurationMin / 60)}h ${sleepTelemetry.totalDurationMin % 60}m`
-                : manualSleepLabel ?? 'Log Sleep'}
-            </p>
-          </TactileButton>
-
-          <TactileButton
-            type="button"
-            onClick={() => navigateTo(hasTelemetry ? '23_vitals_hub' : '20_settings_pro')}
-            className="flex min-w-0 flex-col items-center justify-center rounded-2xl bg-white/[0.02] px-2 py-3 hover:bg-white/[0.04] sm:p-3"
-          >
-            <GlowingRing
-              value={readiness ?? 0}
-              size={84}
-              strokeWidth={6}
-              domain="vitals"
-              centerContent={
-                hrv === null ? (
-                  <span className="font-mono-telemetry text-lg font-extrabold leading-none text-white">
-                    —
-                  </span>
-                ) : undefined
-              }
-            />
-            <span className="mt-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">
-              HRV
-            </span>
-            <p className="mt-0.5 max-w-full truncate font-mono-telemetry text-[11px] font-bold text-rose-300 sm:text-xs">
-              {hrv !== null ? <AnimatedNumber value={hrv} suffix=" ms" /> : 'Watch'}
-            </p>
-          </TactileButton>
-        </div>
+      {/* Frameless Customizable Metric Rings + Real Streak Card */}
+      <div className="grid gap-5 md:grid-cols-12 md:items-center">
+        <HomeMetricsGrid className="md:col-span-7 lg:col-span-8" />
 
         {/* Real Streak & Daily Wellness Quick Card */}
         <div className="flex flex-col justify-between rounded-3xl somatra-card p-5 md:col-span-5 lg:col-span-4">
@@ -729,6 +613,9 @@ export const Screen05Home: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Once-a-Day AI Morning Readiness Brief */}
+      <MorningReadinessBriefCard />
 
       {/* Streaming-Style Hero Carousel: "Daily Curated Session" */}
       <div className="space-y-3">
@@ -933,6 +820,8 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
   const {
     session,
     videos,
+    videoTagsMap,
+    ensureVideosTagged,
     platformSessions,
     mergeVideos,
     filters,
@@ -964,6 +853,7 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
 
   const contentMode = filters.contentType ?? 'all';
   const activeCategory = filters.category ?? 'All';
+  const activeBodyFocus: BodyFocusQuickFilter = filters.bodyFocusFilter ?? 'all';
   const activeDifficulty = filters.difficulty ?? 'All';
   const activeLengthRange: WorkoutLengthRange = filters.lengthRange ?? 'any';
   const activeEquipment = filters.equipment ?? 'All';
@@ -973,6 +863,7 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
 
   const hasActiveSecondaryFilters =
     contentMode !== 'all' ||
+    activeBodyFocus !== 'all' ||
     activeDifficulty !== 'All' ||
     activeLengthRange !== 'any' ||
     activeEquipment !== 'All';
@@ -981,6 +872,7 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
     setFilters((prev) => ({
       ...prev,
       contentType: 'all',
+      bodyFocusFilter: 'all',
       difficulty: 'All',
       lengthRange: 'any',
       maxDurationMin: null,
@@ -1080,6 +972,7 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
           setLiveVideos(shuffled);
           setNextPageToken(res.nextPageToken);
           mergeVideos(res.videos);
+          ensureVideosTagged(res.videos);
         } else {
           setUsingFallback(true);
           setLiveVideos([]);
@@ -1155,6 +1048,7 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
       );
       if (res.videos.length > 0) {
         mergeVideos(res.videos);
+        ensureVideosTagged(res.videos);
       }
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : 'Could not load more workouts.');
@@ -1163,17 +1057,17 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
     }
   };
 
-  const basePool = useMemo(
-    () =>
+  const basePool = useMemo(() => {
+    const rawPool =
       !usingFallback && liveVideos.length > 0
         ? liveVideos
         : applyDailySeededShuffle(videos.length > 0 ? videos : STARTER_YOUTUBE_CATALOG, {
             userId,
             dateKey: todayKey,
             recentlyCompletedIds,
-          }),
-    [usingFallback, liveVideos, videos, userId, todayKey, recentlyCompletedIds]
-  );
+          });
+    return mergeVideoTagsIntoVideos(rawPool, videoTagsMap);
+  }, [usingFallback, liveVideos, videos, videoTagsMap, userId, todayKey, recentlyCompletedIds]);
 
   // Dynamically derive equipment filter options from real catalog & curated session data
   const equipmentOptions = useMemo(() => {
@@ -1208,21 +1102,40 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
     return ordered;
   }, [basePool, platformSessions]);
 
-  // Apply local secondary filters (difficulty, length, equipment) cleanly on top of live or starter results
+  // Apply normalized search ranking + body-focus & secondary filters cleanly on top of live or starter results
   const displayedVideos = useMemo(() => {
-    return filterWorkoutCatalog(basePool, {
-      query: usingFallback ? rawQuery : '',
+    const strictMatches = filterWorkoutCatalog(basePool, {
+      query: rawQuery,
       category: usingFallback ? activeCategory : 'All',
+      bodyFocusFilter: activeBodyFocus,
       difficulty: activeDifficulty,
       maxDurationMin: filters.maxDurationMin,
       lengthRange: activeLengthRange,
       equipment: activeEquipment,
     });
+
+    // When live YouTube search returned relevant videos whose titles use unusual phrasing,
+    // keep them visible under secondary/body-focus filters if strict local token matching was empty.
+    if (!usingFallback && liveVideos.length > 0 && rawQuery.trim() && strictMatches.length === 0) {
+      return filterWorkoutCatalog(basePool, {
+        query: '',
+        category: 'All',
+        bodyFocusFilter: activeBodyFocus,
+        difficulty: activeDifficulty,
+        maxDurationMin: filters.maxDurationMin,
+        lengthRange: activeLengthRange,
+        equipment: activeEquipment,
+      });
+    }
+
+    return strictMatches;
   }, [
     basePool,
     usingFallback,
+    liveVideos.length,
     rawQuery,
     activeCategory,
+    activeBodyFocus,
     activeDifficulty,
     filters.maxDurationMin,
     activeLengthRange,
@@ -1234,11 +1147,20 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
       filterCuratedSessions(platformSessions, {
         query: rawQuery,
         category: activeCategory,
+        bodyFocusFilter: activeBodyFocus,
         difficulty: activeDifficulty,
         lengthRange: activeLengthRange,
         equipment: activeEquipment,
       }),
-    [platformSessions, rawQuery, activeCategory, activeDifficulty, activeLengthRange, activeEquipment]
+    [
+      platformSessions,
+      rawQuery,
+      activeCategory,
+      activeBodyFocus,
+      activeDifficulty,
+      activeLengthRange,
+      activeEquipment,
+    ]
   );
 
   return (
@@ -1458,6 +1380,36 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
         })}
       </div>
 
+      {/* Compact Body-Focus Quick Filter Chips (412px mobile-friendly single horizontal row) */}
+      <div
+        aria-label="Filter by body focus"
+        className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar"
+      >
+        {BODY_FOCUS_QUICK_FILTERS.map((chip) => {
+          const active = activeBodyFocus === chip.id;
+          return (
+            <button
+              key={chip.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() =>
+                setFilters((prev) => ({
+                  ...prev,
+                  bodyFocusFilter: chip.id,
+                }))
+              }
+              className={`min-h-[32px] shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                active
+                  ? 'bg-[#EF233C]/20 text-[#FF6B7E] ring-1 ring-[#EF233C]/45'
+                  : 'bg-white/[0.04] text-slate-400 ring-1 ring-white/[0.08] hover:bg-white/[0.08] hover:text-slate-200'
+              }`}
+            >
+              {chip.label}
+            </button>
+          );
+        })}
+      </div>
+
       {statusMessage && (
         <div className="rounded-2xl border border-amber-400/25 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
           {statusMessage}
@@ -1523,6 +1475,7 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
                 query: '',
                 category: 'All',
                 contentType: 'all',
+                bodyFocusFilter: 'all',
                 difficulty: 'All',
                 maxDurationMin: null,
                 lengthRange: 'any',

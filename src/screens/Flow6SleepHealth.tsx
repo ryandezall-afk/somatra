@@ -27,6 +27,7 @@ import {
   SENSOR_CAPABILITY_LABELS,
   WEARABLE_PROVIDERS_CATALOG,
 } from '../services/wearableAdapter';
+import { computeEstimatedSleepScore } from '../services/sleepAnalytics';
 import type { ScreenId, SleepStageType } from '../types/somatra';
 import {
   AnimatedNumber,
@@ -287,7 +288,14 @@ export const Screen21SleepOverview: React.FC = () => {
             {manualSleepLog && (
               <div className="rounded-2xl bg-violet-500/10 p-3 text-xs text-violet-200 ring-1 ring-violet-400/25">
                 Logged: <strong>{manualHrs}h {manualMins}m</strong> ({manualSleepLog.bedtime} –{' '}
-                {manualSleepLog.wakeTime}) · Rating {manualSleepLog.subjectiveRating}/5
+                {manualSleepLog.wakeTime}) · Sleep Score{' '}
+                <strong>
+                  {computeEstimatedSleepScore(
+                    manualSleepLog.totalDurationMin,
+                    manualSleepLog.subjectiveRating
+                  )}
+                </strong>
+                /100
               </div>
             )}
           </form>
@@ -295,7 +303,18 @@ export const Screen21SleepOverview: React.FC = () => {
           {/* Strict Empty States for Sensor-Dependent Sleep Metrics */}
           <div className="grid grid-cols-2 gap-3 md:col-span-6">
             {[
-              { label: 'Sleep Score', value: '—', hint: 'Requires wearable' },
+              {
+                label: 'Sleep Score',
+                value: manualSleepLog
+                  ? String(
+                      computeEstimatedSleepScore(
+                        manualSleepLog.totalDurationMin,
+                        manualSleepLog.subjectiveRating
+                      )
+                    )
+                  : '—',
+                hint: manualSleepLog ? '0–100 from manual sleep log' : 'Log sleep or connect wearable',
+              },
               { label: 'Overnight Avg HR', value: '—', hint: 'Requires optical HR sensor' },
               { label: 'Overnight SpO2', value: '—', hint: 'Requires pulse oximeter' },
               { label: 'Sleep Stages Hypnogram', value: '—', hint: 'Awake / REM / Core / Deep' },

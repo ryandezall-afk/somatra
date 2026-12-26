@@ -208,13 +208,17 @@ export const AppShell: React.FC<{
                 </TactileButton>
               )}
 
-              {/* Auth-Aware Account Pill */}
+              {/* Auth-Aware Account Pill → Direct to Settings */}
               {session ? (
                 <TactileButton
                   type="button"
-                  onClick={() => selectPrimaryTab('profile')}
-                  aria-label={`Open profile for ${accountDisplayName}`}
-                  className="inline-flex min-h-[40px] max-w-[152px] items-center gap-2 rounded-full bg-white/8 py-1 pl-1.5 pr-3 text-xs font-bold text-slate-100 ring-1 ring-white/12 transition hover:bg-white/14 sm:max-w-[200px]"
+                  onClick={() => navigateTo('20_settings_pro')}
+                  aria-label={`Open settings for ${accountDisplayName}`}
+                  className={`inline-flex min-h-[40px] max-w-[152px] items-center gap-2 rounded-full py-1 pl-1.5 pr-3 text-xs font-bold text-slate-100 transition sm:max-w-[200px] ${
+                    currentScreen === '20_settings_pro'
+                      ? 'bg-white/14 ring-1 ring-[#EF233C]/50'
+                      : 'bg-white/8 ring-1 ring-white/12 hover:bg-white/14'
+                  }`}
                 >
                   {accountAvatarUrl && !avatarLoadError ? (
                     <img

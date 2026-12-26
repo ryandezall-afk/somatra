@@ -39,6 +39,16 @@ export type PrimaryTabId = 'home' | 'explore' | 'track' | 'health' | 'profile';
 
 export type HealthSubTabId = 'sleep' | 'vitals' | 'training';
 
+export type HomeMetricId =
+  | 'move'
+  | 'sleep'
+  | 'hrv'
+  | 'active_minutes'
+  | 'resting_hr'
+  | 'hydration'
+  | 'steps'
+  | 'spo2';
+
 export type WorkoutCategory =
   | 'HIIT'
   | 'Strength'
@@ -116,6 +126,54 @@ export interface WearableProviderMeta {
   capabilities: WearableCapabilityMatrix;
 }
 
+export type NormalizedMuscleGroup =
+  | 'arms'
+  | 'biceps'
+  | 'triceps'
+  | 'shoulders'
+  | 'chest'
+  | 'back'
+  | 'core'
+  | 'legs'
+  | 'quads'
+  | 'hamstrings'
+  | 'glutes'
+  | 'calves'
+  | 'full_body';
+
+export type VideoBodyFocus = 'upper_body' | 'lower_body' | 'full_body' | 'core' | 'mobility';
+
+export type VideoTagCategory = 'strength' | 'hiit' | 'mobility' | 'cardio' | 'yoga' | 'recovery';
+
+export type VideoTagEquipment =
+  | 'bodyweight'
+  | 'dumbbells'
+  | 'kettlebell'
+  | 'resistance_bands'
+  | 'barbell'
+  | 'mat';
+
+export type VideoTagDifficulty = 'beginner' | 'intermediate' | 'advanced';
+
+export type BodyFocusQuickFilter =
+  | 'all'
+  | 'arms'
+  | 'legs'
+  | 'core'
+  | 'upper_body'
+  | 'full_body';
+
+export interface VideoTagRecord {
+  youtube_video_id: string;
+  muscle_groups: NormalizedMuscleGroup[];
+  body_focus: VideoBodyFocus;
+  category: VideoTagCategory;
+  equipment: VideoTagEquipment[];
+  difficulty: VideoTagDifficulty;
+  search_keywords: string[];
+  tagged_at?: string;
+}
+
 export interface FitnessVideo {
   id: string;
   youtubeVideoId: string;
@@ -132,6 +190,7 @@ export interface FitnessVideo {
   recoveryFit: 'Push Hard' | 'Balanced' | 'Active Recovery';
   tags: string[];
   description: string;
+  aiTags?: VideoTagRecord;
 }
 
 export interface HrZoneDistribution {
@@ -184,6 +243,11 @@ export type SleepTag =
   | 'Workout Recovery'
   | 'Alcohol'
   | 'Cool Room';
+
+export interface MorningBriefPreferences {
+  enabled: boolean;
+  notifyWhenReady: boolean;
+}
 
 export interface SleepStageSegment {
   startHourOffset: number; // 0.0 to 8.0 from bedtime

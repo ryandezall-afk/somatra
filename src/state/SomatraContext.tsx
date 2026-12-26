@@ -15,8 +15,10 @@ import type {
   FollowedCreator,
   HealthSubTabId,
   HealthVitalsSnapshot,
+  HomeMetricId,
   HrZoneDistribution,
   ManualSleepLog,
+  MorningBriefPreferences,
   PrimaryTabId,
   SavedWorkoutPlaylist,
   ScreenId,
@@ -24,6 +26,7 @@ import type {
   SessionDetailTarget,
   SleepSessionTelemetry,
   SleepTag,
+  VideoTagRecord,
   WearableProviderId,
   WorkoutCategory,
   WorkoutEffortLevel,
@@ -60,12 +63,14 @@ import {
   type BleHrState,
 } from '../services/liveMetricsService';
 import {
+  clearRemoteProEntitlement,
   configureRevenueCat,
   DEFAULT_OFFERING_METADATA,
   DEFAULT_WEB_OFFERINGS,
   fetchRevenueCatOfferings,
   purchaseRevenueCatPackage,
   restoreRevenueCatPurchases,
+  syncRemoteProEntitlementFromSupabase,
   useEntitlement,
   type PurchaseActionResult,
   type SomatraOfferingMetadata,
@@ -89,13 +94,18 @@ import {
   followCreatorInSupabase,
   getLocalDailyWellness,
   getLocalFollowedCreators,
+  getLocalHomeMetrics,
   getLocalManualSleepLog,
   getLocalManualSleepLogs,
   getLocalSavedPlaylists,
+  HOME_METRICS_MAX,
+  HOME_METRICS_MIN,
   loadCreatorProfileVideos,
   rekeyLocalWorkoutLogMeta,
+  sanitizeHomeMetricsList,
   saveLocalDailyWellness,
   saveLocalFollowedCreators,
+  saveLocalHomeMetrics,
   saveLocalManualSleepLog,
   saveLocalManualSleepLogs,
   saveLocalSavedPlaylists,
@@ -115,6 +125,28 @@ import {
   type WorkoutFilterCriteria,
 } from '../services/youtubeCatalog';
 import { generateDailyCuratedSessions } from '../services/curatedSessions';
+import {
+  fetchCachedVideoTagsFromSupabase,
+  getLocalVideoTagsCache,
+  mergeVideoTagsIntoVideos,
+  requestBackgroundVideoTagging,
+  saveLocalVideoTagsCache,
+} from '../services/videoTags';
+import {
+  buildDailyBriefPayload,
+  fetchDailyBrief,
+  generateDeterministicDailyBrief,
+  getCachedDailyBrief,
+  hasSleepDataForDate,
+  type DailyBriefRecord,
+} from '../services/dailyBrief';
+import {
+  extractMorningBriefPreferencesFromMetadata,
+  getLocalMorningBriefPreferences,
+  onDailyBriefGenerated,
+  saveLocalMorningBriefPreferences,
+  syncMorningBriefPreferencesToSupabase,
+} from '../services/briefNotifications';
 import {
   computeEstimatedCalories,
   computeHrZoneDistribution,
@@ -440,8 +472,17 @@ export interface SomatraContextValue {
   setManualSteps: (steps: number) => void;
   setManualWeightKg: (weightKg: number | null) => void;
 
+  // Customizable Home Metric Rings
+  homeMetrics: HomeMetricId[];
+  setHomeMetrics: (next: HomeMetricId[]) => void;
+  addHomeMetric: (id: HomeMetricId) => void;
+  removeHomeMetric: (id: HomeMetricId) => void;
+  toggleHomeMetric: (id: HomeMetricId) => void;
+
   // Catalog, Search, Creators & Playlists
   videos: FitnessVideo[];
+  videoTagsMap: Record<string, VideoTagRecord>;
+  ensureVideosTagged: (incoming: FitnessVideo[]) => void;
   mergeVideos: (incoming: FitnessVideo[]) => void;
   filters: WorkoutFilterCriteria;
   setFilters: React.Dispatch<React.SetStateAction<WorkoutFilterCriteria>>;
@@ -553,6 +594,13 @@ export interface SomatraContextValue {
   }) => WorkoutLogEntry;
   streakDays: number;
 
+  // Morning Readiness Brief Preferences & Auto-Trigger State
+  morningBriefPreferences: MorningBriefPreferences;
+  updateMorningBriefPreferences: (patch: Partial<MorningBriefPreferences>) => void;
+  todayDailyBrief: DailyBriefRecord | null;
+  isDailyBriefLoading: boolean;
+  hasTodaySleepData: boolean;
+
   // Gamification, Leagues, Friends & Achievements
   gamificationProfile: GamificationProfile;
   leagueCohort: LeagueCohortSnapshot;
@@ -612,6 +660,13 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [selectedGoals, setSelectedGoals] = useState<FitnessGoalId[]>([]);
   const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState<boolean>(false);
 
+  // Morning Readiness Brief Preferences & State
+  const [morningBriefPreferences, setMorningBriefPreferences] = useState<MorningBriefPreferences>(
+    () => getLocalMorningBriefPreferences()
+  );
+  const [todayDailyBrief, setTodayDailyBrief] = useState<DailyBriefRecord | null>(null);
+  const [isDailyBriefLoading, setIsDailyBriefLoading] = useState<boolean>(false);
+
   // Wearable & Telemetry
   const [activeWearableId, setActiveWearableIdState] = useState<WearableProviderId>('apple_watch');
   const [isWearableConnected, setIsWearableConnected] = useState<boolean>(false);
@@ -627,6 +682,46 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
   const [vitalsTelemetry, setVitalsTelemetry] = useState<HealthVitalsSnapshot | null>(null);
   const [dailyWellness, setDailyWellness] = useState<DailyWellnessSnapshot | null>(null);
+  const [homeMetrics, setHomeMetricsState] = useState<HomeMetricId[]>(() => getLocalHomeMetrics());
+
+  const setHomeMetrics = useCallback((next: HomeMetricId[]) => {
+    const sanitized = sanitizeHomeMetricsList(next);
+    setHomeMetricsState(sanitized);
+    saveLocalHomeMetrics(sanitized);
+  }, []);
+
+  const addHomeMetric = useCallback((id: HomeMetricId) => {
+    setHomeMetricsState((prev) => {
+      if (prev.includes(id) || prev.length >= HOME_METRICS_MAX) return prev;
+      const next = sanitizeHomeMetricsList([...prev, id]);
+      saveLocalHomeMetrics(next);
+      return next;
+    });
+  }, []);
+
+  const removeHomeMetric = useCallback((id: HomeMetricId) => {
+    setHomeMetricsState((prev) => {
+      if (prev.length <= HOME_METRICS_MIN || !prev.includes(id)) return prev;
+      const next = prev.filter((item) => item !== id);
+      saveLocalHomeMetrics(next);
+      return next;
+    });
+  }, []);
+
+  const toggleHomeMetric = useCallback((id: HomeMetricId) => {
+    setHomeMetricsState((prev) => {
+      if (prev.includes(id)) {
+        if (prev.length <= HOME_METRICS_MIN) return prev;
+        const next = prev.filter((item) => item !== id);
+        saveLocalHomeMetrics(next);
+        return next;
+      }
+      if (prev.length >= HOME_METRICS_MAX) return prev;
+      const next = sanitizeHomeMetricsList([...prev, id]);
+      saveLocalHomeMetrics(next);
+      return next;
+    });
+  }, []);
   const [healthConnectAvailable, setHealthConnectAvailable] = useState<boolean>(false);
   const [healthConnectSyncing, setHealthConnectSyncing] = useState<boolean>(false);
   const [healthConnectLastSyncedAt, setHealthConnectLastSyncedAt] = useState<string | null>(() =>
@@ -646,11 +741,19 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const hasTelemetry = isDemoMode || isWearableConnected;
 
   // Catalog & Filters
-  const [videos, setVideos] = useState<FitnessVideo[]>(STARTER_YOUTUBE_CATALOG);
+  const [rawVideos, setVideos] = useState<FitnessVideo[]>(STARTER_YOUTUBE_CATALOG);
+  const [videoTagsMap, setVideoTagsMap] = useState<Record<string, VideoTagRecord>>(() =>
+    getLocalVideoTagsCache()
+  );
+  const videos = useMemo(
+    () => mergeVideoTagsIntoVideos(rawVideos, videoTagsMap),
+    [rawVideos, videoTagsMap]
+  );
   const [filters, setFilters] = useState<WorkoutFilterCriteria>({
     query: '',
     category: 'All',
     contentType: 'all',
+    bodyFocusFilter: 'all',
     difficulty: 'All',
     maxDurationMin: null,
     lengthRange: 'any',
@@ -787,6 +890,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setVitalsTelemetry(remoteVitals);
       }
     });
+    void syncRemoteProEntitlementFromSupabase();
   }, [createBlankDailyWellness]);
 
   // Initialize @pos/ecosystem-core on mount
@@ -808,12 +912,30 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const unsubscribe = onAuthStateChange((_event, nextSession) => {
       setSession(nextSession);
       if (nextSession) {
+        const remotePrefs = extractMorningBriefPreferencesFromMetadata(
+          nextSession.user?.user_metadata as Record<string, unknown> | undefined
+        );
+        if (remotePrefs) {
+          setMorningBriefPreferences(remotePrefs);
+          saveLocalMorningBriefPreferences(remotePrefs);
+        }
         hydrateAuthenticatedUserData();
       }
     });
 
     return () => unsubscribe();
   }, [hydrateAuthenticatedUserData]);
+
+  // Hydrate persisted morningBriefPreferences from Supabase profile metadata whenever session loads
+  useEffect(() => {
+    const remotePrefs = extractMorningBriefPreferencesFromMetadata(
+      session?.user?.user_metadata as Record<string, unknown> | undefined
+    );
+    if (remotePrefs) {
+      setMorningBriefPreferences(remotePrefs);
+      saveLocalMorningBriefPreferences(remotePrefs);
+    }
+  }, [session?.user?.id, session?.user?.user_metadata]);
 
   // Refresh telemetry whenever Active Wearable or Demo/Connected mode changes.
   // Strict separation: DemoWearableAdapter mock data is ONLY used in Demo Mode (`isDemoMode === true`).
@@ -1112,6 +1234,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const signOutAccount = useCallback(async () => {
     await ecosystemSignOut();
+    clearRemoteProEntitlement();
     setSession(null);
     setIsDemoMode(true);
   }, []);
@@ -1126,6 +1249,22 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setHasCompletedOnboarding(true);
     navigateTo('05_home');
   }, [navigateTo]);
+
+  const updateMorningBriefPreferences = useCallback(
+    (patch: Partial<MorningBriefPreferences>) => {
+      setMorningBriefPreferences((prev) => {
+        const next: MorningBriefPreferences = {
+          enabled: patch.enabled !== undefined ? patch.enabled : prev.enabled,
+          notifyWhenReady:
+            patch.notifyWhenReady !== undefined ? patch.notifyWhenReady : prev.notifyWhenReady,
+        };
+        saveLocalMorningBriefPreferences(next);
+        void syncMorningBriefPreferencesToSupabase(next);
+        return next;
+      });
+    },
+    []
+  );
 
   const setActiveWearableId = useCallback((id: WearableProviderId) => {
     setActiveWearableIdState(id);
@@ -1421,14 +1560,55 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [navigateTo]
   );
 
-  const mergeVideos = useCallback((incoming: FitnessVideo[]) => {
+  const ensureVideosTagged = useCallback((incoming: FitnessVideo[]) => {
     if (incoming.length === 0) return;
-    setVideos((prev) => {
-      const existingIds = new Set(prev.map((v) => v.youtubeVideoId));
-      const fresh = incoming.filter((v) => !existingIds.has(v.youtubeVideoId));
-      return fresh.length > 0 ? [...fresh, ...prev] : prev;
+    const ids = Array.from(new Set(incoming.map((v) => v.youtubeVideoId).filter(Boolean)));
+    if (ids.length === 0) return;
+
+    void fetchCachedVideoTagsFromSupabase(ids).then((cachedRemote) => {
+      const remoteCount = Object.keys(cachedRemote).length;
+      if (remoteCount > 0) {
+        setVideoTagsMap((prev) => {
+          const merged = { ...prev, ...cachedRemote };
+          saveLocalVideoTagsCache(merged);
+          return merged;
+        });
+      }
+
+      const knownNow = { ...getLocalVideoTagsCache(), ...cachedRemote };
+      const untagged = incoming.filter((v) => !knownNow[v.youtubeVideoId]);
+      if (untagged.length === 0) return;
+
+      void requestBackgroundVideoTagging(untagged, knownNow).then((freshTags) => {
+        if (Object.keys(freshTags).length > 0) {
+          setVideoTagsMap((prev) => {
+            const merged = { ...prev, ...freshTags };
+            saveLocalVideoTagsCache(merged);
+            return merged;
+          });
+        }
+      });
     });
   }, []);
+
+  // Hydrate cached AI tags for starter/catalog videos on mount and whenever session activates
+  useEffect(() => {
+    ensureVideosTagged(rawVideos);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.user?.id, rawVideos.length, ensureVideosTagged]);
+
+  const mergeVideos = useCallback(
+    (incoming: FitnessVideo[]) => {
+      if (incoming.length === 0) return;
+      setVideos((prev) => {
+        const existingIds = new Set(prev.map((v) => v.youtubeVideoId));
+        const fresh = incoming.filter((v) => !existingIds.has(v.youtubeVideoId));
+        return fresh.length > 0 ? [...fresh, ...prev] : prev;
+      });
+      ensureVideosTagged(incoming);
+    },
+    [ensureVideosTagged]
+  );
 
   const favoriteVideoIds = useMemo(() => {
     const favList = playlists.find((p) => p.isFavorites);
@@ -1653,6 +1833,130 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     () => generateDailyCuratedSessions(todayKeyForSessions, videos),
     [todayKeyForSessions, videos]
   );
+
+  // Whether today's sleep (YYYY-MM-DD) has synced from a wearable / Health Connect or been manually logged
+  const hasTodaySleepData = useMemo(
+    () =>
+      hasSleepDataForDate(todayKeyForSessions, {
+        hasTelemetry,
+        sleepTelemetry,
+        wearableSleepSessions,
+        manualSleepLog,
+        manualSleepLogs,
+      }),
+    [
+      todayKeyForSessions,
+      hasTelemetry,
+      sleepTelemetry,
+      wearableSleepSessions,
+      manualSleepLog,
+      manualSleepLogs,
+    ]
+  );
+
+  const briefTelemetryPayload = useMemo(
+    () =>
+      buildDailyBriefPayload({
+        briefDate: todayKeyForSessions,
+        selectedGoals,
+        hasTelemetry,
+        sleepTelemetry,
+        wearableSleepSessions,
+        manualSleepLogs,
+        vitalsTelemetry,
+        workoutLogs,
+        videos,
+        todayPlatformSessions,
+        videoTagsMap,
+        hasSensor,
+      }),
+    [
+      todayKeyForSessions,
+      selectedGoals,
+      hasTelemetry,
+      sleepTelemetry,
+      wearableSleepSessions,
+      manualSleepLogs,
+      vitalsTelemetry,
+      workoutLogs,
+      videos,
+      todayPlatformSessions,
+      videoTagsMap,
+      hasSensor,
+    ]
+  );
+
+  // Automatic once-a-day Morning Readiness Brief trigger on wearable sleep sync or manual sleep log
+  // Strictly Pro-gated: free users NEVER trigger `daily-brief` calls on sleep sync or Home mount.
+  useEffect(() => {
+    let cancelled = false;
+    const userId = session?.user?.id ?? null;
+    const isAuthenticated = Boolean(userId && !isDemoMode);
+
+    if (!isPro) {
+      setTodayDailyBrief(null);
+      setIsDailyBriefLoading(false);
+      return;
+    }
+
+    if (!isAuthenticated) {
+      if (!morningBriefPreferences.enabled || !hasTodaySleepData) {
+        setTodayDailyBrief(null);
+        setIsDailyBriefLoading(false);
+        return;
+      }
+      const demoBrief = generateDeterministicDailyBrief(briefTelemetryPayload);
+      setTodayDailyBrief(demoBrief);
+      setIsDailyBriefLoading(false);
+      onDailyBriefGenerated(demoBrief, morningBriefPreferences);
+      return;
+    }
+
+    // Return cached brief immediately (so switching tabs or re-rendering never re-triggers Edge Function)
+    const cached = getCachedDailyBrief(todayKeyForSessions, userId);
+    if (cached) {
+      setTodayDailyBrief(cached);
+      setIsDailyBriefLoading(false);
+      return;
+    }
+
+    // Do not auto-generate until sleep for today is synced or manually logged (and preference is enabled)
+    if (!morningBriefPreferences.enabled || !hasTodaySleepData) {
+      setTodayDailyBrief(null);
+      setIsDailyBriefLoading(false);
+      return;
+    }
+
+    setIsDailyBriefLoading(true);
+    void fetchDailyBrief(briefTelemetryPayload, {
+      isPro: true,
+      isAuthenticated: true,
+      isDemoMode: false,
+      userId,
+    }).then((result) => {
+      if (cancelled) return;
+      setTodayDailyBrief(result);
+      setIsDailyBriefLoading(false);
+      if (result && result.source === 'ai') {
+        onDailyBriefGenerated(result, morningBriefPreferences);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+    // Keyed on Pro status, auth, date, sleep availability, and enabled preference so once-a-day
+    // generation triggers automatically for Pro users on sleep sync without redundant API calls.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    isPro,
+    session?.user?.id,
+    isDemoMode,
+    todayKeyForSessions,
+    hasTodaySleepData,
+    morningBriefPreferences.enabled,
+    isDemoMode ? briefTelemetryPayload : null,
+  ]);
 
   // Sync today's 5 platform curated sessions to Supabase when authenticated
   useEffect(() => {
@@ -2531,7 +2835,14 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     addMindfulMinutes,
     setManualSteps,
     setManualWeightKg,
+    homeMetrics,
+    setHomeMetrics,
+    addHomeMetric,
+    removeHomeMetric,
+    toggleHomeMetric,
     videos,
+    videoTagsMap,
+    ensureVideosTagged,
     mergeVideos,
     filters,
     setFilters,
@@ -2593,6 +2904,11 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     addManualWorkoutLog,
     logFreestyleWorkout,
     streakDays,
+    morningBriefPreferences,
+    updateMorningBriefPreferences,
+    todayDailyBrief,
+    isDailyBriefLoading,
+    hasTodaySleepData,
     gamificationProfile,
     leagueCohort,
     friendsLeaderboard,
