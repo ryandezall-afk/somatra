@@ -5,8 +5,52 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { isIosNativePlatform } from '../../lib/platform';
 import { buildOfficialYouTubeEmbedUrl } from '../../services/youtubeCatalog';
 import { loadYouTubeIframeApi, type YTPlayerInstance } from './youtubeIframeApi';
+
+/**
+ * Resolves the HTTPS static embed proxy URL for native iOS WKWebView when
+ * `VITE_YOUTUBE_EMBED_PROXY_URL` is configured (avoids YouTube Error 153 under
+ * `capacitor://localhost`). Returns `null` on Android, Web, or when unset.
+ */
+export function resolveIosYouTubeProxyUrl(
+  videoId: string,
+  options?: {
+    isIosNative?: boolean;
+    proxyBaseUrl?: string;
+    autoplay?: boolean;
+    startSec?: number;
+  }
+): string | null {
+  const isIos = options?.isIosNative ?? isIosNativePlatform();
+  if (!isIos) return null;
+
+  const rawBase = (
+    options?.proxyBaseUrl ??
+    ((import.meta as unknown as { env?: Record<string, string | undefined> }).env
+      ?.VITE_YOUTUBE_EMBED_PROXY_URL ?? '')
+  ).trim();
+  if (!rawBase || !/^https?:\/\//i.test(rawBase)) return null;
+
+  const cleanId = videoId.trim();
+  if (!cleanId) return null;
+
+  try {
+    const url = new URL(rawBase);
+    url.searchParams.set('v', cleanId);
+    if (options?.autoplay !== undefined) {
+      url.searchParams.set('autoplay', options.autoplay ? '1' : '0');
+    }
+    if (typeof options?.startSec === 'number' && options.startSec > 0) {
+      url.searchParams.set('start', String(Math.floor(options.startSec)));
+    }
+    return url.toString();
+  } catch {
+    const sep = rawBase.includes('?') ? '&' : '?';
+    return `${rawBase}${sep}v=${encodeURIComponent(cleanId)}`;
+  }
+}
 
 /**
  * Full-bleed inline style declarations unconditionally locked onto every YouTube <iframe>.
@@ -678,6 +722,7 @@ export const UniversalYouTubePlayer = forwardRef<
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mountHostRef = useRef<HTMLDivElement | null>(null);
   const fallbackIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const iosProxyIframeRef = useRef<HTMLIFrameElement | null>(null);
   const controllerRef = useRef<YouTubePlayerController | null>(null);
 
   const initialVideoIdRef = useRef(videoId);
@@ -699,6 +744,24 @@ export const UniversalYouTubePlayer = forwardRef<
   const [ytReady, setYtReady] = useState(false);
   const [ytApiFailed, setYtApiFailed] = useState(false);
 
+  // On native iOS WKWebView (`capacitor://localhost`), route through the static HTTPS
+  // embed proxy when `VITE_YOUTUBE_EMBED_PROXY_URL` is configured to prevent Error 153.
+  // Android and Web always keep the direct official YouTube IFrame API controller.
+  const iosProxyUrl = resolveIosYouTubeProxyUrl(videoId, {
+    autoplay: initialIsPlayingRef.current,
+  });
+  const useIosProxy = iosProxyUrl !== null;
+
+  const postIosProxyCommand = (func: string, args: unknown[] = []) => {
+    const targetWindow = iosProxyIframeRef.current?.contentWindow;
+    if (!targetWindow) return;
+    try {
+      targetWindow.postMessage({ type: 'somatra-yt-cmd', func, args }, '*');
+    } catch {
+      // ignore transient cross-origin postMessage errors
+    }
+  };
+
   // Omit `origin` under non-HTTP Capacitor schemes (`capacitor://localhost` on iOS)
   // because YouTube's IFrame postMessage check rejects custom URL schemes.
   const origin =
@@ -709,21 +772,128 @@ export const UniversalYouTubePlayer = forwardRef<
   useImperativeHandle(
     ref,
     () => ({
-      play: () => controllerRef.current?.play(),
-      pause: () => controllerRef.current?.pause(),
-      seekTo: (seconds: number, allowSeekAhead = true) =>
-        controllerRef.current?.seekTo(seconds, allowSeekAhead),
-      setVolume: (nextVol: number) => controllerRef.current?.setVolume(nextVol),
-      mute: () => controllerRef.current?.mute(),
-      unMute: () => controllerRef.current?.unMute(),
-      forceSyncSize: () => controllerRef.current?.syncGeometry(true),
-      getIframe: () => controllerRef.current?.getIframe() ?? fallbackIframeRef.current ?? null,
+      play: () => {
+        if (useIosProxy) {
+          postIosProxyCommand('playVideo');
+          return;
+        }
+        controllerRef.current?.play();
+      },
+      pause: () => {
+        if (useIosProxy) {
+          postIosProxyCommand('pauseVideo');
+          return;
+        }
+        controllerRef.current?.pause();
+      },
+      seekTo: (seconds: number, allowSeekAhead = true) => {
+        if (useIosProxy) {
+          postIosProxyCommand('seekTo', [seconds, allowSeekAhead]);
+          return;
+        }
+        controllerRef.current?.seekTo(seconds, allowSeekAhead);
+      },
+      setVolume: (nextVol: number) => {
+        if (useIosProxy) {
+          postIosProxyCommand('setVolume', [Math.max(0, Math.min(100, Math.round(nextVol)))]);
+          return;
+        }
+        controllerRef.current?.setVolume(nextVol);
+      },
+      mute: () => {
+        if (useIosProxy) {
+          postIosProxyCommand('mute');
+          return;
+        }
+        controllerRef.current?.mute();
+      },
+      unMute: () => {
+        if (useIosProxy) {
+          postIosProxyCommand('unMute');
+          return;
+        }
+        controllerRef.current?.unMute();
+      },
+      forceSyncSize: () => {
+        if (useIosProxy) {
+          enforceIframeFullBleed(iosProxyIframeRef.current);
+          return;
+        }
+        controllerRef.current?.syncGeometry(true);
+      },
+      getIframe: () =>
+        (useIosProxy ? iosProxyIframeRef.current : null) ??
+        controllerRef.current?.getIframe() ??
+        fallbackIframeRef.current ??
+        null,
     }),
-    []
+    [useIosProxy]
   );
 
-  // 1. Mount unified YT.Player controller ONCE into the isolated mount host
+  // 1a. Native iOS HTTPS proxy bridge (prevents YouTube Error 153 on capacitor://localhost)
   useEffect(() => {
+    if (!useIosProxy || typeof window === 'undefined') return;
+
+    enforceIframeFullBleed(iosProxyIframeRef.current);
+
+    const handleProxyMessage = (ev: MessageEvent) => {
+      if (iosProxyIframeRef.current && ev.source !== iosProxyIframeRef.current.contentWindow) {
+        return;
+      }
+      const data = ev.data as
+        | {
+            type?: string;
+            event?: string;
+            currentTime?: number;
+            duration?: number;
+            state?: number;
+            code?: number;
+          }
+        | undefined;
+      if (!data || data.type !== 'somatra-yt-event') return;
+
+      if (data.event === 'ready') {
+        setYtReady(true);
+        onReadyChangeRef.current?.(true);
+        if (initialIsMutedRef.current || initialVolumeRef.current <= 0) {
+          postIosProxyCommand('mute');
+        } else {
+          postIosProxyCommand('unMute');
+          postIosProxyCommand('setVolume', [
+            Math.max(0, Math.min(100, Math.round(initialVolumeRef.current))),
+          ]);
+        }
+        if (initialIsPlayingRef.current) {
+          postIosProxyCommand('playVideo');
+        } else {
+          postIosProxyCommand('pauseVideo');
+        }
+      } else if (data.event === 'timeUpdate') {
+        if (typeof data.currentTime === 'number' && Number.isFinite(data.currentTime)) {
+          onTimeUpdateRef.current?.(
+            data.currentTime,
+            typeof data.duration === 'number' && Number.isFinite(data.duration) ? data.duration : 0
+          );
+        }
+      } else if (data.event === 'stateChange' && typeof data.state === 'number') {
+        onStateChangeRef.current?.(data.state);
+        if (data.state === 0) {
+          onEndedRef.current?.();
+        }
+      } else if (data.event === 'error' && typeof data.code === 'number') {
+        onErrorRef.current?.(data.code);
+      }
+    };
+
+    window.addEventListener('message', handleProxyMessage);
+    return () => {
+      window.removeEventListener('message', handleProxyMessage);
+    };
+  }, [useIosProxy, videoId]);
+
+  // 1b. Mount unified YT.Player controller ONCE into the isolated mount host (Android / Web / iOS fallback)
+  useEffect(() => {
+    if (useIosProxy) return;
     const containerEl = containerRef.current;
     const mountHostEl = mountHostRef.current;
     if (!containerEl || !mountHostEl) return;
@@ -769,31 +939,57 @@ export const UniversalYouTubePlayer = forwardRef<
         controllerRef.current = null;
       }
     };
-  }, [origin]);
+  }, [origin, useIosProxy]);
 
   // 2. Seamless multi-video session switching
   useEffect(() => {
+    initialIsPlayingRef.current = isPlaying;
+    if (useIosProxy) {
+      setYtReady(false);
+      enforceIframeFullBleed(iosProxyIframeRef.current);
+      return;
+    }
     controllerRef.current?.setVideoId(videoId);
-  }, [videoId]);
+  }, [videoId, useIosProxy]);
 
   // 3. Re-sync geometry on fullscreen / fallback state changes
   useEffect(() => {
+    if (useIosProxy) {
+      enforceIframeFullBleed(iosProxyIframeRef.current);
+      return;
+    }
     controllerRef.current?.setFullscreen(isFullscreen);
-  }, [isFullscreen, ytReady, ytApiFailed]);
+  }, [isFullscreen, ytReady, ytApiFailed, useIosProxy]);
 
   // 4. Sync play / pause state
   useEffect(() => {
+    initialIsPlayingRef.current = isPlaying;
+    if (useIosProxy) {
+      postIosProxyCommand(isPlaying ? 'playVideo' : 'pauseVideo');
+      return;
+    }
     controllerRef.current?.setPlaying(isPlaying);
-  }, [isPlaying]);
+  }, [isPlaying, useIosProxy]);
 
   // 5. Sync volume & mute state
   useEffect(() => {
+    initialVolumeRef.current = volume;
+    initialIsMutedRef.current = isMuted;
+    if (useIosProxy) {
+      if (isMuted || volume <= 0) {
+        postIosProxyCommand('mute');
+      } else {
+        postIosProxyCommand('unMute');
+        postIosProxyCommand('setVolume', [Math.max(0, Math.min(100, Math.round(volume)))]);
+      }
+      return;
+    }
     controllerRef.current?.setVolumeState(volume, isMuted);
-  }, [volume, isMuted]);
+  }, [volume, isMuted, useIosProxy]);
 
   // 6. Poll playback timeline cleanly while active & not scrubbing
   useEffect(() => {
-    if (!ytReady || isScrubbing) return;
+    if (useIosProxy || !ytReady || isScrubbing) return;
     const poll = globalThis.setInterval(() => {
       const player = controllerRef.current?.getPlayer();
       if (!player) return;
@@ -808,7 +1004,7 @@ export const UniversalYouTubePlayer = forwardRef<
       }
     }, 300);
     return () => globalThis.clearInterval(poll);
-  }, [ytReady, isScrubbing]);
+  }, [useIosProxy, ytReady, isScrubbing]);
 
   const fallbackEmbedUrl = buildOfficialYouTubeEmbedUrl(videoId, {
     autoplay: isPlaying,
@@ -824,26 +1020,42 @@ export const UniversalYouTubePlayer = forwardRef<
     >
       {/* Absolute-anchored mount isolation wrapper (never squeezed by HUD or aspect-ratio collapse) */}
       <div className="somatra-yt-mount-wrap absolute inset-0 z-0 h-full w-full">
-        {/* Dedicated non-React-mutated mount host for YT.Player */}
-        <div
-          ref={mountHostRef}
-          aria-hidden={ytApiFailed || undefined}
-          className="somatra-yt-stage"
-        />
-
-        {/* Official fallback embed iframe if youtube.com/iframe_api fails to load */}
-        {ytApiFailed && (
+        {useIosProxy && iosProxyUrl ? (
           <iframe
-            ref={fallbackIframeRef}
+            ref={iosProxyIframeRef}
             key={videoId}
-            src={fallbackEmbedUrl}
+            src={iosProxyUrl}
             title={title}
             width="100%"
             height="100%"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
             referrerPolicy="strict-origin-when-cross-origin"
             className="absolute inset-0 block h-full w-full border-0"
           />
+        ) : (
+          <>
+            {/* Dedicated non-React-mutated mount host for YT.Player */}
+            <div
+              ref={mountHostRef}
+              aria-hidden={ytApiFailed || undefined}
+              className="somatra-yt-stage"
+            />
+
+            {/* Official fallback embed iframe if youtube.com/iframe_api fails to load */}
+            {ytApiFailed && (
+              <iframe
+                ref={fallbackIframeRef}
+                key={videoId}
+                src={fallbackEmbedUrl}
+                title={title}
+                width="100%"
+                height="100%"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                referrerPolicy="strict-origin-when-cross-origin"
+                className="absolute inset-0 block h-full w-full border-0"
+              />
+            )}
+          </>
         )}
       </div>
 

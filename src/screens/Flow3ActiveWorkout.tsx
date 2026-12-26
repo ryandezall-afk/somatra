@@ -607,7 +607,7 @@ export const Screen09ActivePlayer: React.FC = () => {
             onMouseMove={revealControls}
             className={
               isFullscreen
-                ? 'fixed inset-0 z-[60] flex h-[100dvh] w-full flex-col overflow-hidden bg-black pt-safe pb-safe'
+                ? 'fixed inset-0 z-[60] flex h-[100dvh] w-full flex-col overflow-hidden bg-black'
                 : 'relative w-full overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl'
             }
           >
@@ -651,7 +651,13 @@ export const Screen09ActivePlayer: React.FC = () => {
 
               {/* BIOMETRIC HUD PILLS ANCHORED DIRECTLY ONTO THE VIDEO LAYER (pointer-events-none wrapper) */}
               {!session.isPauseOverlayOpen && (
-                <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-start justify-between gap-2">
+                <div
+                  className={`pointer-events-none absolute z-20 flex items-start justify-between gap-2 ${
+                    isFullscreen
+                      ? 'top-[calc(env(safe-area-inset-top,0px)+8px)] left-[max(0.75rem,env(safe-area-inset-left,0px))] right-[max(0.75rem,env(safe-area-inset-right,0px))]'
+                      : 'inset-x-3 top-3'
+                  }`}
+                >
                     {/* Top-Left Compact Glass Pill: Timer + Tappable Effort/RPE */}
                     <button
                       type="button"
@@ -785,7 +791,11 @@ export const Screen09ActivePlayer: React.FC = () => {
                   e.stopPropagation();
                   revealControls();
                 }}
-                className={`absolute inset-x-0 bottom-0 z-30 pb-safe transition-all duration-300 ${
+                className={`absolute inset-x-0 bottom-0 z-30 transition-all duration-300 ${
+                  isFullscreen
+                    ? 'pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)]'
+                    : 'pb-0'
+                } ${
                   controlsVisible
                     ? 'pointer-events-auto translate-y-0 opacity-100'
                     : 'pointer-events-none translate-y-2 opacity-0'
@@ -1008,7 +1018,11 @@ export const Screen09ActivePlayer: React.FC = () => {
                   exit={{ opacity: 0, y: -8, scale: 0.97 }}
                   transition={{ duration: 0.16, ease: 'easeOut' }}
                   onClick={(e) => e.stopPropagation()}
-                  className="absolute inset-x-3 top-16 z-40 mx-auto max-w-sm rounded-2xl border border-white/15 bg-[#0D111A]/95 p-3.5 shadow-2xl backdrop-blur-xl sm:left-3 sm:right-auto sm:mx-0"
+                  className={`absolute inset-x-3 z-40 mx-auto max-w-sm rounded-2xl border border-white/15 bg-[#0D111A]/95 p-3.5 shadow-2xl backdrop-blur-xl sm:left-3 sm:right-auto sm:mx-0 ${
+                    isFullscreen
+                      ? 'top-[calc(env(safe-area-inset-top,0px)+64px)]'
+                      : 'top-16'
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
@@ -1101,7 +1115,11 @@ export const Screen09ActivePlayer: React.FC = () => {
                   animate={{ opacity: 1, backdropFilter: 'blur(24px)' }}
                   exit={{ opacity: 0 }}
                   transition={SOMATRA_SPRING}
-                  className="absolute inset-0 z-30 flex flex-col justify-between overflow-y-auto bg-[#07090E]/88 p-5 pb-safe-sheet pt-safe sm:p-8"
+                  className={`absolute inset-0 z-30 flex flex-col justify-between overflow-y-auto bg-[#07090E]/88 p-5 pb-safe-sheet sm:p-8 ${
+                    isFullscreen
+                      ? 'pt-[calc(env(safe-area-inset-top,0px)+1.25rem)]'
+                      : 'pt-safe'
+                  }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0">

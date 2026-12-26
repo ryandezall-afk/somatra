@@ -8,6 +8,7 @@ import {
   createYouTubePlayerController,
   FULL_BLEED_IFRAME_STYLES,
   getUniversalPlayerContainerClassName,
+  resolveIosYouTubeProxyUrl,
   UniversalYouTubePlayer,
 } from './UniversalYouTubePlayer';
 import type { YTPlayerInstance, YTPlayerOptions } from './youtubeIframeApi';
@@ -544,4 +545,50 @@ test('index.css defines unconditional full-bleed !important CSS lock for Univers
   assert.ok(css.includes('max-height: none !important;'));
   assert.ok(css.includes('border: 0 !important;'));
   assert.ok(css.includes('display: block !important;'));
+});
+
+test('resolveIosYouTubeProxyUrl routes native iOS embeds through VITE_YOUTUBE_EMBED_PROXY_URL while leaving Android/Web unchanged', () => {
+  assert.equal(
+    resolveIosYouTubeProxyUrl('ml6cT4AZdqI', {
+      isIosNative: false,
+      proxyBaseUrl: 'https://somatra.example.com/youtube-embed.html',
+    }),
+    null
+  );
+
+  assert.equal(
+    resolveIosYouTubeProxyUrl('ml6cT4AZdqI', {
+      isIosNative: true,
+      proxyBaseUrl: '',
+    }),
+    null
+  );
+
+  assert.equal(
+    resolveIosYouTubeProxyUrl('ml6cT4AZdqI', {
+      isIosNative: true,
+      proxyBaseUrl: 'https://somatra.example.com/youtube-embed.html',
+      autoplay: true,
+      startSec: 45,
+    }),
+    'https://somatra.example.com/youtube-embed.html?v=ml6cT4AZdqI&autoplay=1&start=45'
+  );
+});
+
+test('public/youtube-embed.html sets strict-origin-when-cross-origin referrer and full-bleed nocookie iframe params', () => {
+  const proxyHtmlPath = path.resolve(process.cwd(), 'public/youtube-embed.html');
+  const html = fs.readFileSync(proxyHtmlPath, 'utf8');
+
+  assert.ok(html.includes('<meta name="referrer" content="strict-origin-when-cross-origin" />'));
+  assert.ok(html.includes('https://www.youtube-nocookie.com/embed/'));
+  assert.ok(html.includes("embedUrl.searchParams.set('playsinline', '1')"));
+  assert.ok(html.includes("embedUrl.searchParams.set('rel', '0')"));
+  assert.ok(html.includes("embedUrl.searchParams.set('modestbranding', '1')"));
+  assert.ok(html.includes("embedUrl.searchParams.set('enablejsapi', '1')"));
+  assert.ok(html.includes("iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin')"));
+  assert.ok(
+    html.includes(
+      'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen'
+    )
+  );
 });
