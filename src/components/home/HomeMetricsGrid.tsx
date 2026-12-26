@@ -470,7 +470,7 @@ export const HomeMetricsGrid: React.FC<{ className?: string }> = ({ className = 
   const canAddMore = homeMetrics.length < HOME_METRICS_MAX;
 
   return (
-    <div className={`space-y-3 ${className}`}>
+    <div className={`min-w-0 w-full space-y-3 ${className}`}>
       {/* Edit Mode Section Bar */}
       {isEditing && (
         <motion.div
@@ -509,7 +509,7 @@ export const HomeMetricsGrid: React.FC<{ className?: string }> = ({ className = 
       )}
 
       {/* Frameless 3-Column Metric Rings Grid directly on #0A0C10 */}
-      <div className="grid grid-cols-3 gap-x-2.5 gap-y-4 sm:gap-4">
+      <div className="grid w-full min-w-0 grid-cols-3 gap-x-2 gap-y-4 sm:gap-4">
         {homeMetrics.map((metricId) => {
           const def = METRIC_DEF_MAP[metricId];
           const computed = metricsData[metricId];
@@ -552,7 +552,7 @@ export const HomeMetricsGrid: React.FC<{ className?: string }> = ({ className = 
                   if (isEditing) return;
                   computed.onTap();
                 }}
-                className={`flex w-full min-w-0 select-none flex-col items-center justify-center rounded-2xl px-1.5 py-2 transition active:scale-[0.97] sm:px-2 sm:py-2.5 ${
+                className={`flex w-full min-w-0 select-none flex-col items-center justify-center rounded-2xl px-1 py-2 transition active:scale-[0.97] sm:px-2 sm:py-2.5 ${
                   isEditing
                     ? 'border border-dashed border-white/15 bg-white/[0.02]'
                     : 'bg-transparent hover:bg-white/[0.03]'
@@ -565,7 +565,7 @@ export const HomeMetricsGrid: React.FC<{ className?: string }> = ({ className = 
                   domain={def.domain}
                   centerContent={computed.centerContent}
                 />
-                <span className="mt-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">
+                <span className="mt-2 max-w-full truncate text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">
                   {def.shortLabel}
                 </span>
                 <p

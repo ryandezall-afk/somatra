@@ -607,7 +607,7 @@ export const Screen09ActivePlayer: React.FC = () => {
             onMouseMove={revealControls}
             className={
               isFullscreen
-                ? 'fixed inset-0 z-50 flex h-dvh w-screen flex-col overflow-hidden bg-black pt-safe pb-safe'
+                ? 'fixed inset-0 z-[60] flex h-[100dvh] w-full flex-col overflow-hidden bg-black pt-safe pb-safe'
                 : 'relative w-full overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl'
             }
           >

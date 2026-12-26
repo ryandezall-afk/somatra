@@ -129,7 +129,7 @@ export const SomatraProPaywallSheet: React.FC = () => {
     <AnimatePresence>
       {proPaywallOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4"
+          className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="somatra-pro-paywall-title"

@@ -75,7 +75,7 @@ const ScreenRouter: React.FC = () => {
       <div
         role="status"
         aria-label="Loading Somatra"
-        className="flex min-h-screen w-full flex-col items-center justify-center bg-[#0A0C10] px-6 text-center"
+        className="flex h-[100dvh] w-full flex-col items-center justify-center bg-[#0A0C10] px-6 text-center"
       >
         <SomatraLogo variant="lockup" size={56} />
         <div className="mt-6 h-1 w-24 overflow-hidden rounded-full bg-white/10">

@@ -141,7 +141,7 @@ export const MorningReadinessBriefCard: React.FC = () => {
     return (
       <section
         aria-label="Morning Readiness Brief locked for Pro"
-        className="relative overflow-hidden rounded-3xl somatra-card border border-[#EF233C]/25 p-4 sm:p-6 space-y-4"
+        className="relative w-full min-w-0 max-w-full overflow-hidden rounded-3xl somatra-card border border-[#EF233C]/25 p-4 sm:p-6 space-y-4"
       >
         <div
           aria-hidden="true"
@@ -229,7 +229,7 @@ export const MorningReadinessBriefCard: React.FC = () => {
     return (
       <section
         aria-label="Morning Readiness Brief loading"
-        className="rounded-3xl somatra-card p-4 sm:p-6 space-y-4"
+        className="w-full min-w-0 max-w-full overflow-hidden rounded-3xl somatra-card p-4 sm:p-6 space-y-4"
       >
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -265,7 +265,7 @@ export const MorningReadinessBriefCard: React.FC = () => {
     return (
       <section
         aria-label="Morning Readiness Brief paused"
-        className="rounded-3xl somatra-card border border-white/10 p-4 sm:p-5"
+        className="w-full min-w-0 max-w-full overflow-hidden rounded-3xl somatra-card border border-white/10 p-4 sm:p-5"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
@@ -299,7 +299,7 @@ export const MorningReadinessBriefCard: React.FC = () => {
       <>
         <section
           aria-label="Morning Readiness Brief waiting for sleep"
-          className="relative overflow-hidden rounded-3xl somatra-card border border-violet-400/20 p-4 sm:p-6 space-y-4"
+          className="relative w-full min-w-0 max-w-full overflow-hidden rounded-3xl somatra-card border border-violet-400/20 p-4 sm:p-6 space-y-4"
         >
           <div
             aria-hidden="true"
@@ -390,7 +390,7 @@ export const MorningReadinessBriefCard: React.FC = () => {
   return (
     <section
       aria-label="Morning Readiness Brief"
-      className={`relative overflow-hidden rounded-3xl somatra-card border ${tierMeta.borderAccent} p-4 sm:p-6 space-y-4`}
+      className={`relative w-full min-w-0 max-w-full overflow-hidden rounded-3xl somatra-card border ${tierMeta.borderAccent} p-4 sm:p-6 space-y-4`}
     >
       {/* Subtle ambient tier wash */}
       <div
@@ -441,8 +441,8 @@ export const MorningReadinessBriefCard: React.FC = () => {
         <h3 className="text-[11px] font-bold uppercase tracking-[0.14em] text-slate-400">
           Today&apos;s Plan
         </h3>
-        <div className="grid gap-2.5 md:grid-cols-3">
-          <div className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
+        <div className="grid min-w-0 gap-2.5 md:grid-cols-3">
+          <div className="min-w-0 rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
             <div className="mb-1.5 flex items-center gap-1.5">
               <Sunrise className="h-3.5 w-3.5 shrink-0 text-amber-300" />
               <span className="text-[11px] font-bold uppercase tracking-wider text-amber-200">
@@ -454,7 +454,7 @@ export const MorningReadinessBriefCard: React.FC = () => {
             </p>
           </div>
 
-          <div className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
+          <div className="min-w-0 rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
             <div className="mb-1.5 flex items-center gap-1.5">
               <Dumbbell className="h-3.5 w-3.5 shrink-0 text-[#00F5A0]" />
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#00F5A0]">
@@ -466,7 +466,7 @@ export const MorningReadinessBriefCard: React.FC = () => {
             </p>
           </div>
 
-          <div className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
+          <div className="min-w-0 rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
             <div className="mb-1.5 flex items-center gap-1.5">
               <Moon className="h-3.5 w-3.5 shrink-0 text-violet-300" />
               <span className="text-[11px] font-bold uppercase tracking-wider text-violet-200">

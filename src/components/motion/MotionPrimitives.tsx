@@ -105,6 +105,10 @@ export const ScreenTransition: React.FC<{
     }
     document.documentElement.scrollTop = 0;
     document.body.scrollTop = 0;
+    const scrollRoot = document.querySelector<HTMLElement>('[data-somatra-scroll-root="true"]');
+    if (scrollRoot) {
+      scrollRoot.scrollTop = 0;
+    }
   };
 
   useEffect(() => {
@@ -150,7 +154,7 @@ export const ScreenTransition: React.FC<{
         animate="center"
         exit="exit"
         transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-        className={`w-full ${isOnboardingStep ? 'bg-[#0A0C10]' : ''}`}
+        className={`w-full min-w-0 max-w-full ${isOnboardingStep ? 'bg-[#0A0C10]' : ''}`}
       >
         {children}
       </motion.div>
@@ -502,7 +506,7 @@ export const GlassBottomSheet: React.FC<{
   return (
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center pt-safe sm:items-center sm:p-4">
+        <div className="fixed inset-0 z-[60] flex items-end justify-center pt-safe sm:items-center sm:p-4">
           <motion.div
             style={{ opacity: backdropOpacity }}
             initial={{ opacity: 0 }}

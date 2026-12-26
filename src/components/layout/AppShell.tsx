@@ -158,20 +158,27 @@ export const AppShell: React.FC<{
   );
 
   return (
-    <div
-      className={`min-h-dvh text-slate-100 ${
-        isOnboardingStep ? 'bg-[#0A0C10]' : 'somatra-ambient-bg'
-      }`}
-    >
-      {/* Top Frosted Header (hidden during onboarding unless ?dev=1 is active) */}
-      {showHeader && (
-        <header
-          className={`sticky top-0 z-30 border-b border-white/8 bg-[#0A0C10]/88 backdrop-blur-xl pt-[calc(env(safe-area-inset-top,0px)+4px)] transition-transform duration-200 ease-out will-change-transform focus-within:translate-y-0 ${
-            isHeaderHidden ? '-translate-y-full' : 'translate-y-0'
-          }`}
+    <>
+      <div
+        className={`flex h-[100dvh] w-full max-w-full flex-col overflow-hidden text-slate-100 ${
+          isOnboardingStep ? 'bg-[#0A0C10]' : 'somatra-ambient-bg'
+        }`}
+      >
+        {/* Scrollable App Viewport */}
+        <div
+          ref={mainRef as React.RefObject<HTMLDivElement | null>}
+          data-somatra-scroll-root="true"
+          className="somatra-scroll-root min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain"
         >
-          <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-safe py-1.5 sm:gap-3 sm:py-2">
-            <div className="flex min-w-0 items-center gap-2">
+          {/* Top Frosted Header (hidden during onboarding unless ?dev=1 is active) */}
+          {showHeader && (
+            <header
+              className={`sticky top-0 z-30 w-full max-w-full overflow-x-hidden border-b border-white/8 bg-[#0A0C10]/88 backdrop-blur-xl pt-[calc(env(safe-area-inset-top,0px)+4px)] transition-transform duration-200 ease-out will-change-transform focus-within:translate-y-0 ${
+                isHeaderHidden ? '-translate-y-full' : 'translate-y-0'
+              }`}
+            >
+              <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-safe py-1.5 sm:gap-3 sm:py-2">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
               <button
                 type="button"
                 onClick={() => navigateTo('05_home')}
@@ -216,7 +223,7 @@ export const AppShell: React.FC<{
                   type="button"
                   onClick={() => navigateTo('20_settings_pro')}
                   aria-label={`Open settings for ${accountDisplayName} (${isPro ? 'Pro' : 'Free'})`}
-                  className={`inline-flex min-h-[36px] max-w-[164px] items-center gap-2 rounded-full py-1 pl-1 pr-3 transition sm:max-w-[210px] ${
+                  className={`inline-flex min-h-[36px] max-w-[148px] items-center gap-2 rounded-full py-1 pl-1 pr-3 transition sm:max-w-[210px] ${
                     currentScreen === '20_settings_pro'
                       ? 'bg-white/14 ring-1 ring-[#EF233C]/50'
                       : 'bg-white/8 ring-1 ring-white/12 hover:bg-white/14'
@@ -275,29 +282,30 @@ export const AppShell: React.FC<{
         </header>
       )}
 
-      {/* Main Content Container */}
-      <main
-        ref={mainRef}
-        className={
-          isWelcome
-            ? 'mx-auto flex min-h-dvh max-w-6xl flex-col justify-center px-safe pt-[calc(env(safe-area-inset-top,0px)+8px)] pb-[calc(env(safe-area-inset-bottom,0px)+12px)]'
-            : isOnboardingStep
-              ? `mx-auto min-h-dvh max-w-6xl bg-[#0A0C10] px-safe ${
-                  showHeader ? 'pt-2.5 sm:pt-3.5' : 'pt-[calc(env(safe-area-inset-top,0px)+6px)]'
-                }`
-              : `mx-auto max-w-6xl px-safe pt-2.5 sm:pt-3.5 ${
-                  hasMiniPlayer ? 'main-safe-bottom-mini' : 'main-safe-bottom'
-                }`
-        }
-      >
-        {children}
-      </main>
+          {/* Main Content Container */}
+          <main
+            className={
+              isWelcome
+                ? 'mx-auto flex min-h-full w-full max-w-6xl flex-col justify-center px-safe pt-[calc(env(safe-area-inset-top,0px)+8px)] pb-[calc(env(safe-area-inset-bottom,0px)+12px)]'
+                : isOnboardingStep
+                  ? `mx-auto min-h-full w-full max-w-6xl bg-[#0A0C10] px-safe ${
+                      showHeader ? 'pt-2.5 sm:pt-3.5' : 'pt-[calc(env(safe-area-inset-top,0px)+6px)]'
+                    }`
+                  : `mx-auto w-full max-w-6xl px-safe pt-2.5 sm:pt-3.5 ${
+                      hasMiniPlayer ? 'main-safe-bottom-mini' : 'main-safe-bottom'
+                    }`
+            }
+          >
+            {children}
+          </main>
+        </div>
+      </div>
 
       {/* Subtle Frosted Scrim Behind & Below Bottom Nav Bar */}
       {!isOnboarding && (
         <div
           aria-hidden="true"
-          className="pointer-events-none fixed bottom-0 left-0 right-0 z-20 somatra-nav-bottom-blur"
+          className="pointer-events-none fixed bottom-0 left-0 right-0 z-40 somatra-nav-bottom-blur"
         />
       )}
 
@@ -305,10 +313,10 @@ export const AppShell: React.FC<{
       {!isOnboarding && (
         <nav
           aria-label="Primary navigation"
-          className="fixed bottom-0 left-0 right-0 z-30 pb-[calc(env(safe-area-inset-bottom,0px)+4px)] md:pb-[calc(env(safe-area-inset-bottom,0px)+8px)]"
+          className="fixed bottom-0 left-0 right-0 z-50 pb-[calc(env(safe-area-inset-bottom,0px)+4px)] md:pb-[calc(env(safe-area-inset-bottom,0px)+8px)]"
         >
-          <div className="mx-auto max-w-lg px-3 md:max-w-xl">
-            <div className="grid h-14 grid-cols-5 items-center rounded-2xl somatra-nav-glass px-2 py-1">
+          <div className="mx-auto w-full max-w-lg px-3 md:max-w-xl">
+            <div className="grid h-14 w-full grid-cols-5 items-center rounded-2xl somatra-nav-glass px-2 py-1">
               {BOTTOM_TABS.map((tab) => {
                 const Icon = tab.icon;
                 const active = activePrimaryTab === tab.id;
@@ -405,6 +413,6 @@ export const AppShell: React.FC<{
           </div>
         </GlassBottomSheet>
       )}
-    </div>
+    </>
   );
 };

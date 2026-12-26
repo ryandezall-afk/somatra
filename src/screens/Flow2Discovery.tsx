@@ -540,12 +540,12 @@ export const Screen05Home: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="w-full min-w-0 max-w-full space-y-6">
       {/* Clean Header Row + Inline Circular Quick Log (+) Button */}
-      <div className="space-y-0.5">
+      <div className="min-w-0 space-y-0.5">
         <p className="truncate text-xs font-semibold text-slate-400">{syncBannerText}</p>
-        <div className="flex items-center justify-between gap-3">
-          <h1 className="min-w-0 truncate text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+        <div className="flex min-w-0 items-center justify-between gap-3">
+          <h1 className="min-w-0 flex-1 truncate text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
             {hasTelemetry ? "Today's Readiness" : "Today's Training Hub"}
           </h1>
 
@@ -562,34 +562,34 @@ export const Screen05Home: React.FC = () => {
       </div>
 
       {/* Frameless Customizable Metric Rings + Real Streak Card */}
-      <div className="grid gap-5 md:grid-cols-12 md:items-center">
-        <HomeMetricsGrid className="md:col-span-7 lg:col-span-8" />
+      <div className="grid min-w-0 grid-cols-1 gap-5 md:grid-cols-12 md:items-center">
+        <HomeMetricsGrid className="min-w-0 w-full md:col-span-7 lg:col-span-8" />
 
         {/* Real Streak & Daily Wellness Quick Card */}
-        <div className="flex flex-col justify-between rounded-3xl somatra-card p-5 md:col-span-5 lg:col-span-4">
-          <div className="flex items-start justify-between">
-            <div>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400">
+        <div className="flex min-w-0 w-full flex-col justify-between overflow-hidden rounded-3xl somatra-card p-4 sm:p-5 md:col-span-5 lg:col-span-4">
+          <div className="flex min-w-0 items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <span className="block truncate text-[11px] font-bold uppercase tracking-wider text-amber-400">
                 Active Consistency
               </span>
-              <div className="mt-1 flex items-baseline gap-1.5">
+              <div className="mt-1 flex min-w-0 items-baseline gap-1.5">
                 <AnimatedNumber
                   value={streakDays}
                   className="text-3xl font-extrabold text-white"
                 />
-                <span className="text-sm font-semibold text-slate-400">day streak</span>
+                <span className="truncate text-sm font-semibold text-slate-400">day streak</span>
               </div>
             </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400">
               <Flame className="h-5 w-5" />
             </div>
           </div>
 
-          <div className="my-3 grid grid-cols-7 gap-1.5">
+          <div className="my-3 grid w-full min-w-0 grid-cols-7 gap-1 sm:gap-1.5">
             {last7DaysActivity.map((day) => (
-              <div key={day.key} className="flex flex-col items-center gap-1">
+              <div key={day.key} className="flex min-w-0 flex-col items-center gap-1">
                 <div
-                  className={`flex h-7 w-7 items-center justify-center rounded-full text-[10px] font-bold ${
+                  className={`flex h-7 w-7 max-w-full items-center justify-center rounded-full text-[10px] font-bold ${
                     day.completed
                       ? 'grad-activity text-[#07090E]'
                       : day.isToday
@@ -603,18 +603,18 @@ export const Screen05Home: React.FC = () => {
             ))}
           </div>
 
-          <div className="flex items-center justify-between gap-2 text-xs">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs">
             <button
               type="button"
               onClick={() => navigateTo('24_daily_wellness')}
-              className="font-semibold text-[#00D9F5] hover:underline"
+              className="min-w-0 truncate font-semibold text-[#00D9F5] hover:underline"
             >
               Wellness &amp; Hydration →
             </button>
             <button
               type="button"
               onClick={() => navigateTo('17_playlists')}
-              className="font-semibold text-slate-400 hover:text-white"
+              className="min-w-0 truncate font-semibold text-slate-400 hover:text-white"
             >
               Saved &amp; Sessions
             </button>
@@ -626,9 +626,9 @@ export const Screen05Home: React.FC = () => {
       <MorningReadinessBriefCard />
 
       {/* Streaming-Style Hero Carousel: "Daily Curated Session" */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="min-w-0 truncate text-lg font-extrabold tracking-tight text-white sm:text-2xl">
+      <div className="min-w-0 w-full space-y-3">
+        <div className="flex min-w-0 items-center justify-between gap-3">
+          <h2 className="min-w-0 flex-1 truncate text-lg font-extrabold tracking-tight text-white sm:text-2xl">
             Daily Curated Session
           </h2>
 
@@ -787,7 +787,7 @@ export const Screen05Home: React.FC = () => {
               {/* Slide Indicator Dots (cleanly below card, no black bar) */}
               {slideCount > 1 && (
                 <div className="flex justify-center">
-                  <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#11141B] px-3 py-1.5">
+                  <div className="inline-flex max-w-full flex-wrap items-center justify-center gap-2 rounded-full border border-white/10 bg-[#11141B] px-3 py-1.5">
                     {todayPlatformSessions.map((item, idx) => {
                       const active = idx === safeIndex;
                       return (

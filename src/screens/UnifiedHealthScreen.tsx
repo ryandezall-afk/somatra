@@ -1992,6 +1992,10 @@ export const UnifiedHealthScreen: React.FC = () => {
     }
     document.documentElement.scrollTop = 0;
     document.body.scrollTop = 0;
+    const scrollRoot = document.querySelector<HTMLElement>('[data-somatra-scroll-root="true"]');
+    if (scrollRoot) {
+      scrollRoot.scrollTop = 0;
+    }
   }, [healthSubTab]);
 
   const showHeaderLogButton = healthSubTab === 'sleep' || healthSubTab === 'training';
