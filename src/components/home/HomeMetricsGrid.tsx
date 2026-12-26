@@ -291,7 +291,7 @@ export const HomeMetricsGrid: React.FC<{ className?: string }> = ({ className = 
     if (hasTelemetry && dailyWellness) return dailyWellness.activeCalories;
     return workoutLogs
       .filter((l) => toLocalDateKey(l.completedAt) === todayKey)
-      .reduce((acc, l) => acc + l.caloriesBurned, 0);
+      .reduce((acc, l) => acc + (l.caloriesBurned ?? 0), 0);
   }, [hasTelemetry, dailyWellness, workoutLogs, todayKey]);
 
   const todayActiveMinutes = useMemo(() => {

@@ -27,11 +27,7 @@ import {
 } from 'lucide-react';
 import { useSomatra } from '../state/SomatraContext';
 import { useEntitlement } from '../services/entitlement';
-import {
-  countUnlockedCapabilities,
-  SENSOR_CAPABILITY_LABELS,
-  WEARABLE_PROVIDERS_CATALOG,
-} from '../services/wearableAdapter';
+import { SENSOR_CAPABILITY_LABELS } from '../services/wearableAdapter';
 import { formatDurationLabel, getLocalDateKey } from '../services/youtubeCatalog';
 import type {
   HealthSubTabId,
@@ -134,34 +130,6 @@ function aggregateWeightedHrZones(logs: WorkoutLogEntry[]): HrZoneDistribution |
   const p5 = Math.max(0, 100 - (p1 + p2 + p3 + p4));
   return { z1: p1, z2: p2, z3: p3, z4: p4, z5: p5 };
 }
-
-const ConnectedDeviceBadge: React.FC = () => {
-  const { activeWearableId, navigateTo } = useSomatra();
-  const meta = WEARABLE_PROVIDERS_CATALOG[activeWearableId];
-  const counts = countUnlockedCapabilities(activeWearableId);
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#11141B] px-4 py-3">
-      <div className="flex min-w-0 items-center gap-2.5">
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#EF233C]/15 text-[#EF233C]">
-          <Watch className="h-4 w-4" />
-        </div>
-        <div className="min-w-0">
-          <p className="truncate text-xs font-bold text-white">{meta.name} · Connected</p>
-          <p className="truncate text-[11px] text-slate-400">
-            {meta.bridgeLabel} · {counts.unlocked}/{counts.total} sensors active
-          </p>
-        </div>
-      </div>
-      <TactileButton
-        type="button"
-        onClick={() => navigateTo('20_settings_pro')}
-        className="shrink-0 rounded-xl bg-white/8 px-3 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-white/14"
-      >
-        Manage Device
-      </TactileButton>
-    </div>
-  );
-};
 
 /* ──────────────────────────────────────────────────────────────────────────
  * SEGMENT 1: SLEEP (Calendar Rings, Hero Score, Hypnogram, Biometrics & Bank)
@@ -1604,7 +1572,7 @@ const HealthTrainingSection: React.FC = () => {
       const dayLogs = workoutLogs.filter((l) => toLocalDateKey(l.completedAt) === dateKey);
       collectedLogs.push(...dayLogs);
       const activeMin = Math.round(dayLogs.reduce((acc, l) => acc + l.durationSec, 0) / 60);
-      const kcal = dayLogs.reduce((acc, l) => acc + l.caloriesBurned, 0);
+      const kcal = dayLogs.reduce((acc, l) => acc + (l.caloriesBurned ?? 0), 0);
       const hrLogs = dayLogs.filter((l) => l.avgHr !== null);
       const avgHr =
         hrLogs.length > 0
@@ -1954,7 +1922,9 @@ const HealthTrainingSection: React.FC = () => {
                 <div className="flex shrink-0 items-center gap-2">
                   <div className="text-right font-mono-telemetry text-xs tabular-nums">
                     <p className="font-bold text-white">{formatDurationLabel(log.durationSec)}</p>
-                    <p className="text-[11px] text-[#EF233C]">{log.caloriesBurned} kcal</p>
+                    <p className="text-[11px] text-[#EF233C]">
+                      {log.caloriesBurned !== null ? `${log.caloriesBurned} kcal` : 'Pending watch sync'}
+                    </p>
                     {log.avgHr !== null && (
                       <p className="text-[10px] text-slate-400">{log.avgHr} BPM</p>
                     )}
@@ -1987,7 +1957,6 @@ export const UnifiedHealthScreen: React.FC = () => {
     healthSubTab,
     setHealthSubTab,
     isDemoMode,
-    hasTelemetry,
     setQuickLogSheetOpen,
     healthConnectAvailable,
     healthConnectSyncing,
@@ -2034,16 +2003,15 @@ export const UnifiedHealthScreen: React.FC = () => {
 
   return (
     <div className="w-full max-w-full space-y-4 overflow-x-hidden">
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl">Health</h1>
-          <p className="text-xs text-slate-400">
-            Unified sleep, biometrics, and training load telemetry.
-          </p>
+          <h1 className="text-2xl font-extrabold leading-tight tracking-tight text-white sm:text-3xl">
+            Health
+          </h1>
           {(healthConnectSyncing || lastSyncedLabel || healthConnectStatusMessage) && (
-            <p className="mt-1 flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
+            <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs font-medium text-slate-400">
               <span
-                className={`inline-block h-1.5 w-1.5 rounded-full ${
+                className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
                   healthConnectSyncing
                     ? 'animate-pulse bg-[#00F5A0]'
                     : healthConnectStatusMessage
@@ -2051,7 +2019,7 @@ export const UnifiedHealthScreen: React.FC = () => {
                       : 'bg-emerald-400'
                 }`}
               />
-              <span>{healthConnectStatusMessage ?? lastSyncedLabel}</span>
+              <span className="truncate">{healthConnectStatusMessage ?? lastSyncedLabel}</span>
             </p>
           )}
         </div>
@@ -2118,12 +2086,8 @@ export const UnifiedHealthScreen: React.FC = () => {
         })}
       </div>
 
-      {/* Connected Wearable Switcher / Badge */}
-      {isDemoMode ? (
-        <WearableCapabilitySwitcher />
-      ) : hasTelemetry ? (
-        <ConnectedDeviceBadge />
-      ) : null}
+      {/* Demo-only Wearable Switcher (device management for signed-in users lives in Settings) */}
+      {isDemoMode && <WearableCapabilitySwitcher />}
 
       {/* Active Segment Content */}
       {healthSubTab === 'sleep' && (

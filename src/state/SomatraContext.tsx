@@ -4,6 +4,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import type {
@@ -49,12 +50,16 @@ import {
   WEARABLE_PROVIDERS_CATALOG,
 } from '../services/wearableAdapter';
 import {
+  buildWorkoutHealthConnectWindow,
   checkHealthConnectAvailability,
+  computeWorkoutWindowTelemetry,
   getLastHealthConnectSyncIso,
   isNativeHealthPlatform,
   requestHealthConnectPermissions,
   syncHealthConnectData,
+  syncWorkoutTelemetryFromHealthConnect,
   type HealthConnectSyncResult,
+  type WorkoutWindowSyncResult,
 } from '../services/healthConnectService';
 import {
   bleHrManager,
@@ -62,6 +67,15 @@ import {
   getHeartRateZone,
   type BleHrState,
 } from '../services/liveMetricsService';
+import {
+  buildWearableRecord,
+  getLocalWearableByProvider,
+  hydrateUserAccountState,
+  persistFitnessGoals,
+  persistOnboardingCompleted,
+  persistWearableState,
+  resolvePostAuthTargetScreen,
+} from '../services/userStatePersistence';
 import {
   clearRemoteProEntitlement,
   configureRevenueCat,
@@ -117,6 +131,7 @@ import {
   syncWorkoutLogToSupabase,
   unfollowCreatorInSupabase,
   updateWorkoutLogRpeInSupabase,
+  updateWorkoutLogTelemetryInSupabase,
   upsertFitnessVideosToSupabase,
 } from '../services/fitnessSync';
 import {
@@ -411,8 +426,10 @@ export interface SomatraContextValue {
   // Ecosystem Auth & Server
   session: Session | null;
   accountEmail: string | null;
+  isAuthHydrating: boolean;
   isDemoMode: boolean;
   enterDemoMode: (skipToHome?: boolean) => void;
+  completeAuthenticatedSignIn: (nextSession: Session) => Promise<ScreenId>;
   customServerConfig: CustomSupabaseConfig;
   updateCustomServer: (config: CustomSupabaseConfig) => Promise<void>;
   switchToOfficialCloud: () => Promise<void>;
@@ -439,7 +456,13 @@ export interface SomatraContextValue {
     wearableProvider?: WearableProviderId;
     requestPermissionsIfNeeded?: boolean;
   }) => Promise<HealthConnectSyncResult>;
+  resyncWorkoutFromHealthConnect: (
+    workoutId?: string,
+    options?: { requestPermissionsIfNeeded?: boolean }
+  ) => Promise<WorkoutWindowSyncResult>;
   bleHrState: BleHrState;
+  isBleSavedConnected: boolean;
+  bleSavedDeviceName: string | null;
   connectBleHrSensor: () => Promise<BleHrState>;
   disconnectBleHrSensor: () => Promise<void>;
   // Somatra Pro & RevenueCat Billing
@@ -584,8 +607,9 @@ export interface SomatraContextValue {
     category: WorkoutCategory;
     activityType?: string;
     startedAt?: string;
+    endedAt?: string;
     durationSec: number;
-    caloriesBurned: number;
+    caloriesBurned: number | null;
     avgHr: number | null;
     maxHr: number | null;
     hrZones: HrZoneDistribution | null;
@@ -627,7 +651,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isQuickLogSheetOpen, setQuickLogSheetOpen] = useState(false);
   const [isCustomServerSheetOpen, setCustomServerSheetOpen] = useState(false);
   const [isDevMode, setIsDevModeState] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
+    if (!import.meta.env.DEV || typeof window === 'undefined') return false;
     try {
       const params = new URLSearchParams(window.location.search);
       if (params.get('dev') === '1') return true;
@@ -639,6 +663,10 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   });
 
   const setDevMode = useCallback((enabled: boolean) => {
+    if (!import.meta.env.DEV) {
+      setIsDevModeState(false);
+      return;
+    }
     setIsDevModeState(enabled);
     if (typeof window !== 'undefined') {
       try {
@@ -651,10 +679,13 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   // Auth & Custom Server
   const [session, setSession] = useState<Session | null>(null);
+  const [isAuthHydrating, setIsAuthHydrating] = useState<boolean>(true);
   const [isDemoMode, setIsDemoMode] = useState<boolean>(true);
   const [customServerConfig, setCustomServerConfig] = useState<CustomSupabaseConfig>(() =>
     getCustomSupabaseConfig()
   );
+  const hydratedUserIdRef = useRef<string | null>(null);
+  const inFlightHydrationRef = useRef<{ userId: string; promise: Promise<ScreenId> } | null>(null);
 
   // Onboarding
   const [selectedGoals, setSelectedGoals] = useState<FitnessGoalId[]>([]);
@@ -668,8 +699,11 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isDailyBriefLoading, setIsDailyBriefLoading] = useState<boolean>(false);
 
   // Wearable & Telemetry
-  const [activeWearableId, setActiveWearableIdState] = useState<WearableProviderId>('apple_watch');
+  const [activeWearableId, setActiveWearableIdState] =
+    useState<WearableProviderId>('health_connect');
   const [isWearableConnected, setIsWearableConnected] = useState<boolean>(false);
+  const [isBleSavedConnected, setIsBleSavedConnected] = useState<boolean>(false);
+  const [bleSavedDeviceName, setBleSavedDeviceName] = useState<string | null>(null);
   const [sleepTelemetry, setSleepTelemetry] = useState<SleepSessionTelemetry | null>(null);
   const [wearableSleepSessions, setWearableSleepSessions] = useState<
     Record<string, SleepSessionTelemetry>
@@ -808,10 +842,11 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   // Hydrate authenticated user's real data from Supabase (never fake stats!)
+  // Note: connected wearable state is hydrated authoritatively by `hydrateUserAccountState`
+  // so it is never wiped on reload or sign-in.
   const hydrateAuthenticatedUserData = useCallback(() => {
     const todayKey = getLocalDateKey();
     setIsDemoMode(false);
-    setIsWearableConnected(false);
     setSleepTelemetry(null);
     setWearableSleepSessions({});
     setVitalsTelemetry(null);
@@ -893,25 +928,26 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     void syncRemoteProEntitlementFromSupabase();
   }, [createBlankDailyWellness]);
 
-  // Initialize @pos/ecosystem-core on mount
-  useEffect(() => {
-    initSomatraEcosystem();
-    void handleAuthCallbackFromUrl().then((res) => {
-      if (res.session) {
-        setSession(res.session);
-        hydrateAuthenticatedUserData();
-      }
-    });
-    void getSession().then((existing) => {
-      if (existing) {
-        setSession(existing);
-        hydrateAuthenticatedUserData();
-      }
-    });
+  const hydrateAndRouteAuthenticatedSession = useCallback(
+    async (
+      nextSession: Session,
+      options?: { routeOnComplete?: boolean }
+    ): Promise<ScreenId> => {
+      const userId = nextSession.user.id;
+      const shouldRoute = options?.routeOnComplete ?? true;
 
-    const unsubscribe = onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession);
-      if (nextSession) {
+      if (inFlightHydrationRef.current?.userId === userId) {
+        const target = await inFlightHydrationRef.current.promise;
+        if (shouldRoute) {
+          setCurrentScreen(target);
+        }
+        return target;
+      }
+
+      const run = (async (): Promise<ScreenId> => {
+        setSession(nextSession);
+        setIsDemoMode(false);
+
         const remotePrefs = extractMorningBriefPreferencesFromMetadata(
           nextSession.user?.user_metadata as Record<string, unknown> | undefined
         );
@@ -919,12 +955,106 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
           setMorningBriefPreferences(remotePrefs);
           saveLocalMorningBriefPreferences(remotePrefs);
         }
+
+        const hydrated = await hydrateUserAccountState(nextSession);
+
+        setHasCompletedOnboarding(hydrated.onboarding.completed);
+        if (hydrated.fitnessGoals.length > 0) {
+          setSelectedGoals(hydrated.fitnessGoals);
+        }
+
+        setActiveWearableIdState('health_connect');
+        setIsWearableConnected(hydrated.integrations.healthConnect.connected);
+        if (hydrated.integrations.healthConnect.lastSyncedAt) {
+          setHealthConnectLastSyncedAt(hydrated.integrations.healthConnect.lastSyncedAt);
+        }
+        setIsBleSavedConnected(hydrated.integrations.bleHr.connected);
+        setBleSavedDeviceName(hydrated.integrations.bleHr.deviceName);
+
+        hydratedUserIdRef.current = userId;
         hydrateAuthenticatedUserData();
+
+        const targetScreen = resolvePostAuthTargetScreen(hydrated.onboarding.completed);
+        if (shouldRoute) {
+          setCurrentScreen(targetScreen);
+        }
+        return targetScreen;
+      })();
+
+      inFlightHydrationRef.current = { userId, promise: run };
+      try {
+        return await run;
+      } finally {
+        if (inFlightHydrationRef.current?.userId === userId) {
+          inFlightHydrationRef.current = null;
+        }
+      }
+    },
+    [hydrateAuthenticatedUserData]
+  );
+
+  const completeAuthenticatedSignIn = useCallback(
+    async (nextSession: Session): Promise<ScreenId> => {
+      return hydrateAndRouteAuthenticatedSession(nextSession, { routeOnComplete: true });
+    },
+    [hydrateAndRouteAuthenticatedSession]
+  );
+
+  // Initialize @pos/ecosystem-core on mount and hydrate auth + profile + wearables before rendering routes
+  useEffect(() => {
+    let active = true;
+    initSomatraEcosystem();
+
+    void (async () => {
+      try {
+        const callbackRes = await handleAuthCallbackFromUrl();
+        const existingSession = callbackRes.session ?? (await getSession());
+        if (!active) return;
+
+        if (existingSession) {
+          await hydrateAndRouteAuthenticatedSession(existingSession, { routeOnComplete: true });
+        } else {
+          setSession(null);
+          hydratedUserIdRef.current = null;
+        }
+      } catch {
+        // Fall back to welcome screen if session check fails
+      } finally {
+        if (active) {
+          setIsAuthHydrating(false);
+        }
+      }
+    })();
+
+    const unsubscribe = onAuthStateChange((event, nextSession) => {
+      if (!active) return;
+      if (nextSession) {
+        setSession(nextSession);
+        const userId = nextSession.user.id;
+        if (hydratedUserIdRef.current !== userId) {
+          void hydrateAndRouteAuthenticatedSession(nextSession, {
+            routeOnComplete: event === 'SIGNED_IN' || event === 'INITIAL_SESSION',
+          });
+        }
+      } else {
+        setSession(null);
+        hydratedUserIdRef.current = null;
+        if (event === 'SIGNED_OUT') {
+          setHasCompletedOnboarding(false);
+          setSelectedGoals([]);
+          setIsWearableConnected(false);
+          setIsBleSavedConnected(false);
+          setBleSavedDeviceName(null);
+          setCurrentScreen('01_welcome');
+        }
       }
     });
 
-    return () => unsubscribe();
-  }, [hydrateAuthenticatedUserData]);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [hydrateAndRouteAuthenticatedSession]);
 
   // Hydrate persisted morningBriefPreferences from Supabase profile metadata whenever session loads
   useEffect(() => {
@@ -1005,7 +1135,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const todayKey = getLocalDateKey();
     const todayWorkoutKcal = workoutLogs
       .filter((l) => toLocalDateKey(l.completedAt) === todayKey)
-      .reduce((acc, l) => acc + l.caloriesBurned, 0);
+      .reduce((acc, l) => acc + (l.caloriesBurned ?? 0), 0);
 
     setDailyWellness((prev) => {
       const base = prev ?? createBlankDailyWellness(todayKey);
@@ -1014,22 +1144,11 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   }, [workoutLogs, isDemoMode, createBlankDailyWellness]);
 
-  // Live Active Workout 1-second Telemetry Tick
+  // Live Active Workout 1-second Telemetry Tick (strictly real BLE HR only — never mock/simulated BPM)
   useEffect(() => {
     if (!activeWorkout || !activeWorkout.isPlaying || activeWorkout.isPauseOverlayOpen) {
       return;
     }
-    const provider = createWearableProvider(activeWearableId);
-    const intensity =
-      activeWorkout.video.category === 'HIIT'
-        ? 1.12
-        : activeWorkout.video.category === 'Cardio'
-          ? 1.05
-          : activeWorkout.video.category === 'Strength'
-            ? 0.98
-            : activeWorkout.video.category === 'Meditation'
-              ? 0.55
-              : 0.78;
 
     const timer = globalThis.setInterval(() => {
       setActiveWorkout((prev) => {
@@ -1040,9 +1159,6 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const baseKcalPerSec = isMeditation
           ? RESTING_MEDITATION_KCAL_PER_MIN / 60
           : prev.video.estimatedCalories / Math.max(300, prev.video.durationSec);
-        const effortMultiplier = isMeditation
-          ? 1.0
-          : getRpeCalorieMultiplier(prev.selectedRpe);
 
         const bleSnap = bleHrManager.getState();
         if (bleSnap.status === 'connected' && bleSnap.liveBpm !== null) {
@@ -1068,46 +1184,13 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
           };
         }
 
-        if (!isDemoMode) {
-          const nextAccum = prev.accumulatedCalories + baseKcalPerSec * effortMultiplier;
-          return {
-            ...prev,
-            elapsedSec: nextElapsed,
-            videoElapsedSec: nextVideoElapsed,
-            liveHrBpm: null,
-            liveZone: null,
-            accumulatedCalories: nextAccum,
-            liveCalories: Math.round(nextAccum),
-          };
-        }
-
-        const sim = provider.simulateLiveWorkoutBpm(nextElapsed, intensity);
-        const bpm = sim.bpm ?? 124;
-        const { level: hrEffort, rpe: hrRpe } = deriveEffortFromHrZone(sim.zone);
-        const zoneMultiplier = isMeditation
-          ? 1.0
-          : sim.zone >= 5
-            ? 1.2
-            : sim.zone === 4
-              ? 1.1
-              : sim.zone === 3
-                ? 1.0
-                : sim.zone === 2
-                  ? 0.9
-                  : 0.78;
-        const nextAccum = prev.accumulatedCalories + baseKcalPerSec * zoneMultiplier;
-
+        // No BLE HR sensor connected: never generate mock/simulated BPM; keep timer & playback active.
         return {
           ...prev,
           elapsedSec: nextElapsed,
           videoElapsedSec: nextVideoElapsed,
-          liveHrBpm: bpm,
-          liveZone: sim.zone,
-          accumulatedCalories: nextAccum,
-          liveCalories: Math.round(nextAccum),
-          hrHistory: [...prev.hrHistory.slice(-119), bpm],
-          effortLevel: prev.hasUserSelectedEffort ? prev.effortLevel : hrEffort,
-          selectedRpe: prev.hasUserSelectedEffort ? prev.selectedRpe : hrRpe,
+          liveHrBpm: null,
+          liveZone: null,
         };
       });
     }, 1000);
@@ -1117,8 +1200,6 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     activeWorkout?.isPlaying,
     activeWorkout?.isPauseOverlayOpen,
     activeWorkout?.video.id,
-    activeWearableId,
-    isDemoMode,
   ]);
 
   const navigateTo = useCallback(
@@ -1142,11 +1223,11 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
                 isMinimized: false,
                 isFullscreen: false,
                 isPauseOverlayOpen: true,
-                liveHrBpm: hasTelemetry ? 146 : null,
-                liveZone: hasTelemetry ? 3 : null,
-                liveCalories: 118,
-                accumulatedCalories: 118,
-                hrHistory: hasTelemetry ? [118, 124, 131, 138, 142, 147, 149, 146] : [],
+                liveHrBpm: null,
+                liveZone: null,
+                liveCalories: 0,
+                accumulatedCalories: 0,
+                hrHistory: [],
                 effortLevel: 'Moderate',
                 selectedRpe: 6,
                 hasUserSelectedEffort: false,
@@ -1235,20 +1316,37 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const signOutAccount = useCallback(async () => {
     await ecosystemSignOut();
     clearRemoteProEntitlement();
+    hydratedUserIdRef.current = null;
     setSession(null);
+    setHasCompletedOnboarding(false);
+    setSelectedGoals([]);
+    setIsWearableConnected(false);
+    setIsBleSavedConnected(false);
+    setBleSavedDeviceName(null);
     setIsDemoMode(true);
+    setCurrentScreen('01_welcome');
   }, []);
 
-  const toggleGoal = useCallback((goal: FitnessGoalId) => {
-    setSelectedGoals((prev) =>
-      prev.includes(goal) ? prev.filter((g) => g !== goal) : [...prev, goal]
-    );
-  }, []);
+  const toggleGoal = useCallback(
+    (goal: FitnessGoalId) => {
+      setSelectedGoals((prev) => {
+        const next = prev.includes(goal) ? prev.filter((g) => g !== goal) : [...prev, goal];
+        if (session?.user?.id && !isDemoMode) {
+          void persistFitnessGoals(session.user.id, next);
+        }
+        return next;
+      });
+    },
+    [session?.user?.id, isDemoMode]
+  );
 
   const completeOnboarding = useCallback(() => {
     setHasCompletedOnboarding(true);
+    if (session?.user?.id && !isDemoMode) {
+      void persistOnboardingCompleted(session.user.id, { goals: selectedGoals });
+    }
     navigateTo('05_home');
-  }, [navigateTo]);
+  }, [navigateTo, session?.user?.id, isDemoMode, selectedGoals]);
 
   const updateMorningBriefPreferences = useCallback(
     (patch: Partial<MorningBriefPreferences>) => {
@@ -1266,9 +1364,22 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     []
   );
 
-  const setActiveWearableId = useCallback((id: WearableProviderId) => {
-    setActiveWearableIdState(id);
-  }, []);
+  const setActiveWearableId = useCallback(
+    (id: WearableProviderId) => {
+      setActiveWearableIdState(id);
+      if (session?.user?.id && !isDemoMode && isWearableConnected && id !== 'ble_hr') {
+        const previous = getLocalWearableByProvider(session.user.id, 'health_connect');
+        const record = buildWearableRecord({
+          providerId: 'health_connect',
+          status: 'connected',
+          lastSyncedAt: healthConnectLastSyncedAt,
+          previous,
+        });
+        void persistWearableState(session.user.id, record);
+      }
+    },
+    [session?.user?.id, isDemoMode, isWearableConnected, healthConnectLastSyncedAt]
+  );
 
   useEffect(() => {
     return bleHrManager.subscribe((next) => {
@@ -1277,12 +1388,44 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const connectBleHrSensor = useCallback(async (): Promise<BleHrState> => {
-    return bleHrManager.connect();
-  }, []);
+    const res = await bleHrManager.connect();
+    if (res.status === 'connected') {
+      const deviceLabel = res.deviceName?.trim() || 'Bluetooth HR Monitor (BLE)';
+      setIsBleSavedConnected(true);
+      setBleSavedDeviceName(deviceLabel);
+
+      if (session?.user?.id && !isDemoMode) {
+        const previous = getLocalWearableByProvider(session.user.id, 'ble_hr');
+        const record = buildWearableRecord({
+          providerId: 'ble_hr',
+          brand: deviceLabel,
+          status: 'connected',
+          lastSyncedAt: new Date().toISOString(),
+          previous,
+        });
+        void persistWearableState(session.user.id, record);
+      }
+    }
+    return res;
+  }, [session?.user?.id, isDemoMode]);
 
   const disconnectBleHrSensor = useCallback(async (): Promise<void> => {
+    const label = bleSavedDeviceName || bleHrState.deviceName || 'Bluetooth HR Monitor (BLE)';
     await bleHrManager.disconnect();
-  }, []);
+    setIsBleSavedConnected(false);
+    setBleSavedDeviceName(null);
+
+    if (session?.user?.id && !isDemoMode) {
+      const previous = getLocalWearableByProvider(session.user.id, 'ble_hr');
+      const record = buildWearableRecord({
+        providerId: 'ble_hr',
+        brand: label,
+        status: 'disconnected',
+        previous,
+      });
+      void persistWearableState(session.user.id, record);
+    }
+  }, [session?.user?.id, isDemoMode, bleSavedDeviceName, bleHrState.deviceName]);
 
   // Configure RevenueCat on native Android once authenticated
   useEffect(() => {
@@ -1389,10 +1532,81 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
               return fresh.length > 0 ? [...fresh, ...prev] : prev;
             });
           }
+          // Backfill any pending completed workouts (missing HR or calories) using the synced Health Connect HR & ActiveCaloriesBurned samples (±2 min buffer)
+          const hcHrSamples = res.hrSamples ?? [];
+          const hcCalSamples = res.activeCalorieSamples ?? [];
+          if (hcHrSamples.length > 0 || hcCalSamples.length > 0) {
+            const updatesToPersist: Array<{
+              id: string;
+              avgHr: number | null;
+              maxHr: number | null;
+              hrZones: HrZoneDistribution | null;
+              caloriesBurned: number | null;
+            }> = [];
+
+            const enrichWorkout = (item: WorkoutLogEntry): WorkoutLogEntry => {
+              if (item.avgHr !== null && item.caloriesBurned !== null) return item;
+              const endedIso = item.endedAt ?? item.completedAt;
+              const startedIso =
+                item.startedAt ??
+                new Date(Date.parse(endedIso) - Math.max(1, item.durationSec) * 1000).toISOString();
+              const win = buildWorkoutHealthConnectWindow(startedIso, endedIso);
+              if (!win) return item;
+              const computed = computeWorkoutWindowTelemetry(hcHrSamples, hcCalSamples, win);
+              if (!computed.foundData) return item;
+
+              const nextAvgHr = item.avgHr ?? computed.avgHr;
+              const nextMaxHr = item.maxHr ?? computed.maxHr;
+              const nextHrZones = item.hrZones ?? computed.hrZones;
+              const nextCalories = item.caloriesBurned ?? computed.caloriesBurned;
+              if (
+                nextAvgHr === item.avgHr &&
+                nextMaxHr === item.maxHr &&
+                nextCalories === item.caloriesBurned
+              ) {
+                return item;
+              }
+              updatesToPersist.push({
+                id: item.id,
+                avgHr: nextAvgHr,
+                maxHr: nextMaxHr,
+                hrZones: nextHrZones,
+                caloriesBurned: nextCalories,
+              });
+              return {
+                ...item,
+                avgHr: nextAvgHr,
+                maxHr: nextMaxHr,
+                hrZones: nextHrZones,
+                caloriesBurned: nextCalories,
+                wearableProvider: item.wearableProvider ?? 'health_connect',
+              };
+            };
+
+            setWorkoutLogs((prev) => prev.map(enrichWorkout));
+            setLastCompletedSummary((prev) => (prev ? enrichWorkout(prev) : prev));
+            for (const patch of updatesToPersist) {
+              void updateWorkoutLogTelemetryInSupabase(patch.id, {
+                ...patch,
+                wearableProvider: 'health_connect',
+              });
+            }
+          }
           if (res.syncedAt) {
             setHealthConnectLastSyncedAt(res.syncedAt);
           }
           setIsWearableConnected(true);
+          if (session?.user?.id && !isDemoMode) {
+            const previous = getLocalWearableByProvider(session.user.id, 'health_connect');
+            const record = buildWearableRecord({
+              providerId: 'health_connect',
+              brand: 'Google Health Connect',
+              status: 'connected',
+              lastSyncedAt: res.syncedAt ?? healthConnectLastSyncedAt,
+              previous,
+            });
+            void persistWearableState(session.user.id, record);
+          }
         } else if (res.error && res.available) {
           setHealthConnectStatusMessage(res.error);
         }
@@ -1402,14 +1616,111 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setHealthConnectSyncing(false);
       }
     },
-    [activeWearableId]
+    [activeWearableId, session?.user?.id, isDemoMode, healthConnectLastSyncedAt]
+  );
+
+  const applyWorkoutWindowSync = useCallback(
+    async (
+      target: Pick<WorkoutLogEntry, 'id' | 'startedAt' | 'endedAt' | 'completedAt' | 'durationSec' | 'avgHr' | 'maxHr' | 'hrZones' | 'caloriesBurned' | 'wearableProvider'>,
+      options?: { requestPermissionsIfNeeded?: boolean }
+    ): Promise<WorkoutWindowSyncResult> => {
+      const endedIso = target.endedAt ?? target.completedAt;
+      const startedIso =
+        target.startedAt ??
+        new Date(Date.parse(endedIso) - Math.max(1, target.durationSec) * 1000).toISOString();
+
+      const res = await syncWorkoutTelemetryFromHealthConnect({
+        startedAt: startedIso,
+        endedAt: endedIso,
+        requestPermissionsIfNeeded: options?.requestPermissionsIfNeeded ?? false,
+      });
+
+      if (res.foundData) {
+        const nextAvgHr = target.avgHr ?? res.avgHr;
+        const nextMaxHr = target.maxHr ?? res.maxHr;
+        const nextHrZones = target.hrZones ?? res.hrZones;
+        const nextCalories = target.caloriesBurned ?? res.caloriesBurned;
+        const nextProvider = target.wearableProvider ?? 'health_connect';
+
+        const patchEntry = (item: WorkoutLogEntry): WorkoutLogEntry =>
+          item.id === target.id ||
+          (item.completedAt === target.completedAt && item.startedAt === target.startedAt)
+            ? {
+                ...item,
+                avgHr: item.avgHr ?? nextAvgHr,
+                maxHr: item.maxHr ?? nextMaxHr,
+                hrZones: item.hrZones ?? nextHrZones,
+                caloriesBurned: item.caloriesBurned ?? nextCalories,
+                wearableProvider: item.wearableProvider ?? nextProvider,
+              }
+            : item;
+
+        setWorkoutLogs((prev) => prev.map(patchEntry));
+        setLastCompletedSummary((prev) => (prev ? patchEntry(prev) : prev));
+        void updateWorkoutLogTelemetryInSupabase(target.id, {
+          avgHr: nextAvgHr,
+          maxHr: nextMaxHr,
+          hrZones: nextHrZones,
+          caloriesBurned: nextCalories,
+          wearableProvider: nextProvider,
+        });
+      }
+
+      return res;
+    },
+    []
+  );
+
+  const resyncWorkoutFromHealthConnect = useCallback(
+    async (
+      workoutId?: string,
+      options?: { requestPermissionsIfNeeded?: boolean }
+    ): Promise<WorkoutWindowSyncResult> => {
+      const target =
+        (workoutId ? workoutLogs.find((w) => w.id === workoutId) : null) ??
+        (workoutId && lastCompletedSummary?.id === workoutId ? lastCompletedSummary : null) ??
+        lastCompletedSummary ??
+        workoutLogs[0] ??
+        null;
+
+      if (!target) {
+        return {
+          available: healthConnectAvailable,
+          foundData: false,
+          avgHr: null,
+          maxHr: null,
+          hrZones: null,
+          caloriesBurned: null,
+          hrSampleCount: 0,
+          calorieSampleCount: 0,
+          error: 'No workout session found to sync.',
+        };
+      }
+
+      return applyWorkoutWindowSync(target, {
+        requestPermissionsIfNeeded: options?.requestPermissionsIfNeeded ?? true,
+      });
+    },
+    [workoutLogs, lastCompletedSummary, healthConnectAvailable, applyWorkoutWindowSync]
   );
 
   const connectWearable = useCallback(
     (id?: WearableProviderId) => {
-      const targetId = id ?? activeWearableId;
-      if (id) setActiveWearableIdState(id);
+      const targetId: WearableProviderId = id ?? 'health_connect';
+      setActiveWearableIdState(targetId);
       setIsWearableConnected(true);
+
+      if (session?.user?.id && !isDemoMode) {
+        const previous = getLocalWearableByProvider(session.user.id, 'health_connect');
+        const record = buildWearableRecord({
+          providerId: 'health_connect',
+          brand: 'Google Health Connect',
+          status: 'connected',
+          lastSyncedAt: healthConnectLastSyncedAt,
+          previous,
+        });
+        void persistWearableState(session.user.id, record);
+      }
 
       // On Android native, automatically trigger Health Connect permissions + initial 7-day sync
       if (isNativeHealthPlatform()) {
@@ -1417,7 +1728,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
           setHealthConnectAvailable(perm.available);
           if (perm.granted) {
             void syncHealthConnect({
-              wearableProvider: targetId,
+              wearableProvider: 'health_connect',
               requestPermissionsIfNeeded: false,
             });
           } else if (perm.available && perm.reason) {
@@ -1426,12 +1737,23 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
       }
     },
-    [activeWearableId, syncHealthConnect]
+    [syncHealthConnect, session?.user?.id, isDemoMode, healthConnectLastSyncedAt]
   );
 
   const disconnectWearable = useCallback(() => {
     setIsWearableConnected(false);
-  }, []);
+    if (session?.user?.id && !isDemoMode) {
+      const previous = getLocalWearableByProvider(session.user.id, 'health_connect');
+      const record = buildWearableRecord({
+        providerId: 'health_connect',
+        brand: 'Google Health Connect',
+        status: 'disconnected',
+        lastSyncedAt: healthConnectLastSyncedAt,
+        previous,
+      });
+      void persistWearableState(session.user.id, record);
+    }
+  }, [session?.user?.id, isDemoMode, healthConnectLastSyncedAt]);
 
   const hasSensor = useCallback(
     (capability: SensorCapabilityKey) => {
@@ -2138,6 +2460,10 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         defaultEffort === 'Hard' ? 8 : defaultEffort === 'Easy' ? 3 : 5;
       mergeVideos(queueVideos);
       setSelectedVideo(current);
+      const bleSnap = bleHrManager.getState();
+      const liveBpm = bleSnap.status === 'connected' ? bleSnap.liveBpm : null;
+      const liveZone =
+        liveBpm !== null ? bleSnap.liveZone ?? getHeartRateZone(liveBpm) : null;
       setActiveWorkout({
         video: current,
         queue: queueVideos,
@@ -2151,18 +2477,18 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         isMinimized: false,
         isFullscreen: true,
         isPauseOverlayOpen: false,
-        liveHrBpm: isDemoMode ? 108 : null,
-        liveZone: isDemoMode ? 2 : null,
+        liveHrBpm: liveBpm,
+        liveZone,
         liveCalories: 0,
         accumulatedCalories: 0,
-        hrHistory: isDemoMode ? [98, 102, 105, 108] : [],
+        hrHistory: liveBpm !== null ? [liveBpm] : [],
         effortLevel: defaultEffort,
         selectedRpe: defaultRpe,
         hasUserSelectedEffort: false,
       });
       navigateTo('09_player');
     },
-    [navigateTo, mergeVideos, hasTelemetry]
+    [navigateTo, mergeVideos]
   );
 
   const startWorkout = useCallback(
@@ -2264,8 +2590,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const cleanRpe = Math.max(1, Math.min(10, Math.round(rpe)));
     const nextLevel = deriveEffortLevelFromRpe(cleanRpe);
     const bleSnap = bleHrManager.getState();
-    const hasLiveHrSensor =
-      (bleSnap.status === 'connected' && bleSnap.liveBpm !== null) || isDemoMode;
+    const hasLiveHrSensor = bleSnap.status === 'connected' && bleSnap.liveBpm !== null;
 
     setActiveWorkout((prev) => {
       if (!prev) return prev;
@@ -2284,7 +2609,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         liveCalories: Math.round(nextAccum),
       };
     });
-  }, [isDemoMode]);
+  }, []);
 
   const setWorkoutEffortLevel = useCallback(
     (level: WorkoutEffortLevel) => {
@@ -2294,28 +2619,32 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const restartActiveWorkout = useCallback(() => {
+    const bleSnap = bleHrManager.getState();
+    const liveBpm = bleSnap.status === 'connected' ? bleSnap.liveBpm : null;
+    const liveZone = liveBpm !== null ? bleSnap.liveZone ?? getHeartRateZone(liveBpm) : null;
     setActiveWorkout((prev) =>
       prev
         ? {
             ...prev,
+            startedAtMs: Date.now(),
             elapsedSec: 0,
             videoElapsedSec: 0,
+            liveHrBpm: liveBpm,
+            liveZone,
             liveCalories: 0,
             accumulatedCalories: 0,
             isPlaying: true,
             isPauseOverlayOpen: false,
-            hrHistory: hasTelemetry ? [98, 102] : [],
+            hrHistory: liveBpm !== null ? [liveBpm] : [],
           }
         : prev
     );
-  }, [hasTelemetry]);
+  }, []);
 
   const finishActiveWorkout = useCallback(
     (explicitRpe?: number) => {
       const sessionToLog = activeWorkout;
       const targetVideo = sessionToLog?.video ?? selectedVideo;
-      // For multi-video queues, attribute category to the primary/longest workout (breaking ties with queue[0])
-      // rather than the final cool-down video
       const primaryVideo =
         sessionToLog && sessionToLog.queue.length > 1
           ? sessionToLog.queue.reduce((longest, candidate) =>
@@ -2326,27 +2655,28 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         ? Math.max(1, sessionToLog.elapsedSec)
         : targetVideo.durationSec;
       const isMeditation = primaryVideo.category === 'Meditation';
-      const calories = isMeditation
-        ? computeEstimatedCalories(durationSec, 'Meditation')
-        : sessionToLog
-          ? Math.max(0, sessionToLog.liveCalories)
-          : primaryVideo.estimatedCalories;
       const finalRpe = Math.max(
         1,
         Math.min(10, explicitRpe ?? sessionToLog?.selectedRpe ?? 7)
       );
 
-      const history = isDemoMode ? (sessionToLog?.hrHistory ?? []) : [];
-      const avgHr =
-        history.length > 0
-          ? Math.round(history.reduce((acc, v) => acc + v, 0) / history.length)
-          : null;
-      const maxHr = history.length > 0 ? Math.max(...history) : null;
+      // Only real BLE HR samples are ever recorded in `hrHistory`.
+      const history = sessionToLog?.hrHistory ?? [];
+      const hasRealBleHr = history.length > 0;
+      const avgHr = hasRealBleHr
+        ? Math.round(history.reduce((acc, v) => acc + v, 0) / history.length)
+        : null;
+      const maxHr = hasRealBleHr ? Math.max(...history) : null;
+      const hrZones = hasRealBleHr ? computeHrZoneDistribution(history) : null;
 
-      const hrZones = history.length > 0 ? computeHrZoneDistribution(history) : null;
+      // Never guess calories when no real BLE sensor recorded telemetry — store `null`
+      // so post-workout Health Connect sync can fill in real `ActiveCaloriesBurned`.
+      const calories: number | null = hasRealBleHr
+        ? Math.max(1, sessionToLog?.liveCalories ?? 0)
+        : null;
 
       const localId = `log-${Date.now()}`;
-      const completedAtIso = new Date().toISOString();
+      const endedAtIso = new Date().toISOString();
       const startedAtIso = sessionToLog?.startedAtMs
         ? new Date(sessionToLog.startedAtMs).toISOString()
         : new Date(Date.now() - durationSec * 1000).toISOString();
@@ -2368,14 +2698,15 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         sessionName: sessionToLog?.sessionName,
         videos: completedVideos,
         startedAt: startedAtIso,
+        endedAt: endedAtIso,
         durationSec,
         caloriesBurned: calories,
         avgHr,
         maxHr,
         hrZones,
         rpe: finalRpe,
-        wearableProvider: isDemoMode ? activeWearableId : null,
-        completedAt: completedAtIso,
+        wearableProvider: hasRealBleHr ? 'ble_hr' : null,
+        completedAt: endedAtIso,
       };
 
       saveLocalWorkoutLogMeta(localId, newEntry);
@@ -2386,20 +2717,27 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const mindfulDeltaMin = Math.max(1, Math.round(durationSec / 60));
         addMindfulMinutes(mindfulDeltaMin);
       }
+
       void syncWorkoutLogToSupabase(newEntry).then((remoteId) => {
-        if (!remoteId) return;
-        rekeyLocalWorkoutLogMeta(localId, remoteId);
-        setWorkoutLogs((prev) =>
-          prev.map((item) => (item.id === localId ? { ...item, id: remoteId } : item))
-        );
-        setLastCompletedSummary((prev) =>
-          prev && prev.id === localId ? { ...prev, id: remoteId } : prev
-        );
+        const effectiveEntry = remoteId ? { ...newEntry, id: remoteId } : newEntry;
+        if (remoteId) {
+          rekeyLocalWorkoutLogMeta(localId, remoteId);
+          setWorkoutLogs((prev) =>
+            prev.map((item) => (item.id === localId ? { ...item, id: remoteId } : item))
+          );
+          setLastCompletedSummary((prev) =>
+            prev && prev.id === localId ? { ...prev, id: remoteId } : prev
+          );
+        }
+        // Immediately query Health Connect (±2m window) if HR or calories are pending watch sync
+        if (effectiveEntry.avgHr === null || effectiveEntry.caloriesBurned === null) {
+          void applyWorkoutWindowSync(effectiveEntry, { requestPermissionsIfNeeded: false });
+        }
       });
       void upsertFitnessVideosToSupabase(sessionToLog?.queue ?? [primaryVideo]);
       navigateTo('11_summary');
     },
-    [activeWorkout, selectedVideo, activeWearableId, isDemoMode, addMindfulMinutes, navigateTo]
+    [activeWorkout, selectedVideo, addMindfulMinutes, applyWorkoutWindowSync, navigateTo]
   );
 
   const updateLastCompletedRpe = useCallback(
@@ -2408,10 +2746,18 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const targetId = lastCompletedSummary?.id ?? workoutLogs[0]?.id ?? null;
 
       const applyRpePatch = (item: WorkoutLogEntry): WorkoutLogEntry => {
-        if (item.avgHr === null && item.category !== 'Meditation' && item.caloriesBurned > 0) {
+        if (
+          item.avgHr === null &&
+          item.category !== 'Meditation' &&
+          item.caloriesBurned !== null &&
+          item.caloriesBurned > 0
+        ) {
           const prevMult = getRpeCalorieMultiplier(item.rpe);
           const nextMult = getRpeCalorieMultiplier(cleanRpe);
-          const adjustedCalories = Math.max(1, Math.round(item.caloriesBurned * (nextMult / prevMult)));
+          const adjustedCalories = Math.max(
+            1,
+            Math.round(item.caloriesBurned * (nextMult / prevMult))
+          );
           return { ...item, rpe: cleanRpe, caloriesBurned: adjustedCalories };
         }
         return { ...item, rpe: cleanRpe };
@@ -2518,8 +2864,9 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
       category: WorkoutCategory;
       activityType?: string;
       startedAt?: string;
+      endedAt?: string;
       durationSec: number;
-      caloriesBurned: number;
+      caloriesBurned: number | null;
       avgHr: number | null;
       maxHr: number | null;
       hrZones: HrZoneDistribution | null;
@@ -2528,29 +2875,29 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }): WorkoutLogEntry => {
       const cleanDuration = Math.max(10, Math.round(input.durationSec));
       const localId = `log-freestyle-${Date.now()}`;
-      const completedAtIso = new Date().toISOString();
+      const endedAtIso = input.endedAt ?? new Date().toISOString();
       const startedAtIso =
-        input.startedAt ?? new Date(Date.now() - cleanDuration * 1000).toISOString();
+        input.startedAt ?? new Date(Date.parse(endedAtIso) - cleanDuration * 1000).toISOString();
+      const hasRealHr = input.avgHr !== null;
       const entry: WorkoutLogEntry = {
         id: localId,
         workoutTitle: input.workoutTitle.trim() || `${input.category} Freestyle`,
         category: input.category,
-        source: hasTelemetry ? 'wearable' : 'manual',
+        source: hasRealHr ? 'wearable' : 'manual',
         sourceType: 'freestyle',
         activityType: input.activityType,
         startedAt: startedAtIso,
+        endedAt: endedAtIso,
         durationSec: cleanDuration,
         caloriesBurned:
-          input.category === 'Meditation'
-            ? computeEstimatedCalories(cleanDuration, 'Meditation')
-            : Math.max(1, Math.round(input.caloriesBurned)),
+          input.caloriesBurned !== null ? Math.max(1, Math.round(input.caloriesBurned)) : null,
         avgHr: input.avgHr,
         maxHr: input.maxHr,
         hrZones: input.hrZones,
         rpe: Math.max(1, Math.min(10, input.rpe ?? 7)),
-        wearableProvider: hasTelemetry ? activeWearableId : null,
+        wearableProvider: hasRealHr ? 'ble_hr' : null,
         notes: input.notes?.trim() || 'Freestyle session tracked via Somatra Track',
-        completedAt: completedAtIso,
+        completedAt: endedAtIso,
       };
       saveLocalWorkoutLogMeta(localId, entry);
       setWorkoutLogs((prev) => [entry, ...prev]);
@@ -2559,18 +2906,23 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         addMindfulMinutes(Math.max(1, Math.round(cleanDuration / 60)));
       }
       void syncWorkoutLogToSupabase(entry).then((remoteId) => {
-        if (!remoteId) return;
-        rekeyLocalWorkoutLogMeta(localId, remoteId);
-        setWorkoutLogs((prev) =>
-          prev.map((item) => (item.id === localId ? { ...item, id: remoteId } : item))
-        );
-        setLastCompletedSummary((prev) =>
-          prev && prev.id === localId ? { ...prev, id: remoteId } : prev
-        );
+        const effectiveEntry = remoteId ? { ...entry, id: remoteId } : entry;
+        if (remoteId) {
+          rekeyLocalWorkoutLogMeta(localId, remoteId);
+          setWorkoutLogs((prev) =>
+            prev.map((item) => (item.id === localId ? { ...item, id: remoteId } : item))
+          );
+          setLastCompletedSummary((prev) =>
+            prev && prev.id === localId ? { ...prev, id: remoteId } : prev
+          );
+        }
+        if (effectiveEntry.avgHr === null || effectiveEntry.caloriesBurned === null) {
+          void applyWorkoutWindowSync(effectiveEntry, { requestPermissionsIfNeeded: false });
+        }
       });
       return entry;
     },
-    [activeWearableId, hasTelemetry, addMindfulMinutes]
+    [addMindfulMinutes, applyWorkoutWindowSync]
   );
 
   // Real consecutive-day streak computed from actual workoutLogs in local timezone
@@ -2789,8 +3141,10 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setDevMode,
     session,
     accountEmail: session?.user?.email ?? null,
+    isAuthHydrating,
     isDemoMode,
     enterDemoMode,
+    completeAuthenticatedSignIn,
     customServerConfig,
     updateCustomServer,
     switchToOfficialCloud,
@@ -2810,7 +3164,10 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     healthConnectLastSyncedAt,
     healthConnectStatusMessage,
     syncHealthConnect,
+    resyncWorkoutFromHealthConnect,
     bleHrState,
+    isBleSavedConnected,
+    bleSavedDeviceName,
     connectBleHrSensor,
     disconnectBleHrSensor,
     isPro,

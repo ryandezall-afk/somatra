@@ -10,10 +10,10 @@ import {
   Navigation,
   Pause,
   Play,
+  RefreshCw,
   Square,
 } from 'lucide-react';
 import { useSomatra } from '../state/SomatraContext';
-import { createWearableProvider } from '../services/wearableAdapter';
 import { computeHrZoneDistribution } from '../services/workoutMetrics';
 import {
   bleHrManager,
@@ -69,21 +69,23 @@ function formatTabularTimer(totalSec: number): string {
 
 export const TrackScreen: React.FC = () => {
   const {
-    activeWearableId,
-    hasTelemetry,
-    isDemoMode,
     bleHrState,
     connectBleHrSensor,
     disconnectBleHrSensor,
     isPro,
     openProPaywall,
     logFreestyleWorkout,
+    lastCompletedSummary,
+    resyncWorkoutFromHealthConnect,
     pendingTrackLaunch,
     clearPendingTrackLaunch,
     setHealthSubTab,
     navigateTo,
     streakDays,
   } = useSomatra();
+
+  const [checkingHc, setCheckingHc] = useState(false);
+  const [hcFeedback, setHcFeedback] = useState<string | null>(null);
 
   const [selectedActivityId, setSelectedActivityId] = useState<string>('strength_gym');
   const [sessionState, setSessionState] = useState<'picker' | 'live' | 'completed'>('picker');
@@ -121,98 +123,79 @@ export const TrackScreen: React.FC = () => {
     gpsTrackerRef.current?.setPaused(isPaused);
   }, [isPaused]);
 
-  // Live 1-second timer, BLE HR priority + wearable fallback, zone accumulator, & live calories
+  // Live 1-second timer & strictly real BLE HR stream (never simulated BPM)
   useEffect(() => {
     if (sessionState !== 'live' || isPaused) return;
 
-    const provider = createWearableProvider(activeWearableId);
     const interval = globalThis.setInterval(() => {
       setElapsedSec((prev) => {
         const next = prev + 1;
         const bleSnap = bleHrManager.getState();
 
-        let currentBpm: number | null = null;
-        let currentZone: 1 | 2 | 3 | 4 | 5 =
-          selectedActivity.category === 'Meditation'
-            ? 1
-            : selectedActivity.category === 'HIIT'
-              ? 4
-              : 3;
-
         if (bleSnap.status === 'connected' && bleSnap.liveBpm !== null) {
-          currentBpm = bleSnap.liveBpm;
-          currentZone = bleSnap.liveZone ?? getHeartRateZone(currentBpm);
-        } else if (isDemoMode && hasTelemetry) {
-          const sim = provider.simulateLiveWorkoutBpm(next, selectedActivity.intensity);
-          currentBpm = sim.bpm ?? 128;
-          currentZone = sim.zone;
-        }
-
-        setLiveBpm(currentBpm);
-        setLiveZone(currentZone);
-
-        if (currentBpm !== null) {
-          setHrHistory((h) => [...h.slice(-599), currentBpm as number]);
+          const currentBpm = bleSnap.liveBpm;
+          const currentZone = bleSnap.liveZone ?? getHeartRateZone(currentBpm);
+          setLiveBpm(currentBpm);
+          setLiveZone(currentZone);
+          setHrHistory((h) => [...h.slice(-599), currentBpm]);
           setZoneSeconds((zs) => ({
             ...zs,
             [currentZone]: zs[currentZone] + 1,
           }));
+
+          const kcalPerSec = estimateLiveCaloriesPerSecond({
+            bpm: currentBpm,
+            kcalPerMinFallback: selectedActivity.kcalPerMin,
+          });
+          setCalories((c) => c + kcalPerSec);
+        } else {
+          setLiveBpm(null);
         }
 
-        const kcalPerSec = estimateLiveCaloriesPerSecond({
-          bpm: currentBpm,
-          kcalPerMinFallback: selectedActivity.kcalPerMin,
-        });
-        setCalories((c) => c + kcalPerSec);
         return next;
       });
     }, 1000);
 
     return () => globalThis.clearInterval(interval);
-  }, [sessionState, isPaused, activeWearableId, hasTelemetry, isDemoMode, selectedActivity]);
+  }, [sessionState, isPaused, selectedActivity]);
 
-  const startSessionForActivity = useCallback(
-    (activity: FreestyleActivityOption) => {
-      const bleSnap = bleHrManager.getState();
-      const provider = createWearableProvider(activeWearableId);
-      const initialSim =
-        bleSnap.status === 'connected' && bleSnap.liveBpm !== null
-          ? { bpm: bleSnap.liveBpm, zone: bleSnap.liveZone ?? getHeartRateZone(bleSnap.liveBpm) }
-          : isDemoMode && hasTelemetry
-            ? provider.simulateLiveWorkoutBpm(1, activity.intensity)
-            : null;
+  const startSessionForActivity = useCallback((activity: FreestyleActivityOption) => {
+    const bleSnap = bleHrManager.getState();
+    const initialLive =
+      bleSnap.status === 'connected' && bleSnap.liveBpm !== null
+        ? { bpm: bleSnap.liveBpm, zone: bleSnap.liveZone ?? getHeartRateZone(bleSnap.liveBpm) }
+        : null;
 
-      setElapsedSec(0);
-      setCalories(0);
-      setIsPaused(false);
-      setConfirmEndOpen(false);
-      setCompletedEntry(null);
-      setCompletedDistanceKm(null);
-      setCompletedAvgPace(null);
-      setStartedAtIso(new Date().toISOString());
-      setLiveBpm(initialSim?.bpm ?? null);
-      setLiveZone(initialSim?.zone ?? (activity.category === 'Meditation' ? 1 : 2));
-      setHrHistory(initialSim?.bpm ? [initialSim.bpm] : []);
-      setZoneSeconds(createEmptyZoneSeconds());
-      setGpsSnapshot(INITIAL_GPS_SNAPSHOT);
-      setSessionState('live');
+    setElapsedSec(0);
+    setCalories(0);
+    setIsPaused(false);
+    setConfirmEndOpen(false);
+    setCompletedEntry(null);
+    setHcFeedback(null);
+    setCompletedDistanceKm(null);
+    setCompletedAvgPace(null);
+    setStartedAtIso(new Date().toISOString());
+    setLiveBpm(initialLive?.bpm ?? null);
+    setLiveZone(initialLive?.zone ?? 1);
+    setHrHistory(initialLive?.bpm ? [initialLive.bpm] : []);
+    setZoneSeconds(createEmptyZoneSeconds());
+    setGpsSnapshot(INITIAL_GPS_SNAPSHOT);
+    setSessionState('live');
 
-      void gpsTrackerRef.current?.stop();
-      if (isOutdoorGpsActivity(activity.id)) {
-        const tracker = createLiveGpsTracker({
-          maxAccuracyMeters: 35,
-          maxSpeedMps: activity.id === 'cycling' ? 22 : 12,
-        });
-        gpsTrackerRef.current = tracker;
-        void tracker.start((snap) => {
-          setGpsSnapshot(snap);
-        });
-      } else {
-        gpsTrackerRef.current = null;
-      }
-    },
-    [activeWearableId, hasTelemetry, isDemoMode]
-  );
+    void gpsTrackerRef.current?.stop();
+    if (isOutdoorGpsActivity(activity.id)) {
+      const tracker = createLiveGpsTracker({
+        maxAccuracyMeters: 35,
+        maxSpeedMps: activity.id === 'cycling' ? 22 : 12,
+      });
+      gpsTrackerRef.current = tracker;
+      void tracker.start((snap) => {
+        setGpsSnapshot(snap);
+      });
+    } else {
+      gpsTrackerRef.current = null;
+    }
+  }, []);
 
   // Consume deep-link launch requests (e.g., "Start Again" from Workout Breakdown)
   useEffect(() => {
@@ -248,18 +231,18 @@ export const TrackScreen: React.FC = () => {
     const finalGps = gpsTrackerRef.current?.getSnapshot() ?? gpsSnapshot;
 
     const finalDurationSec = Math.max(10, elapsedSec);
-    const finalCalories = Math.max(
-      1,
-      Math.round(calories > 0.5 ? calories : (finalDurationSec / 60) * selectedActivity.kcalPerMin)
-    );
-    const avgHr =
-      hrHistory.length > 0
-        ? Math.round(hrHistory.reduce((acc, v) => acc + v, 0) / hrHistory.length)
-        : null;
-    const maxHr = hrHistory.length > 0 ? Math.max(...hrHistory) : null;
-    const hrZones =
-      computeZonePercentagesFromSeconds(zoneSeconds) ??
-      (hrHistory.length > 0 ? computeHrZoneDistribution(hrHistory) : null);
+    const hasRealBleHr = hrHistory.length > 0;
+    const finalCalories: number | null = hasRealBleHr
+      ? Math.max(1, Math.round(calories))
+      : null;
+    const avgHr = hasRealBleHr
+      ? Math.round(hrHistory.reduce((acc, v) => acc + v, 0) / hrHistory.length)
+      : null;
+    const maxHr = hasRealBleHr ? Math.max(...hrHistory) : null;
+    const hrZones = hasRealBleHr
+      ? computeZonePercentagesFromSeconds(zoneSeconds) ?? computeHrZoneDistribution(hrHistory)
+      : null;
+    const endedAtIso = new Date().toISOString();
 
     const hasDistance = isOutdoorSession && finalGps.distanceMeters >= 10;
     const paceLabel = formatPaceMinPerKm(finalGps.avgPaceSecPerKm);
@@ -276,6 +259,7 @@ export const TrackScreen: React.FC = () => {
       category: selectedActivity.category,
       activityType: selectedActivity.id,
       startedAt: startedAtIso ?? undefined,
+      endedAt: endedAtIso,
       durationSec: finalDurationSec,
       caloriesBurned: finalCalories,
       avgHr,
@@ -451,16 +435,20 @@ export const TrackScreen: React.FC = () => {
                   Heart Rate
                 </span>
                 <Heart
-                  className={`h-4 w-4 text-[#EF233C] ${!isPaused && liveBpm !== null ? 'animate-pulse' : ''}`}
-                  fill="#EF233C"
+                  className={`h-4 w-4 ${
+                    liveBpm !== null
+                      ? `text-[#EF233C] ${!isPaused ? 'animate-pulse' : ''}`
+                      : 'text-slate-500'
+                  }`}
+                  fill={liveBpm !== null ? '#EF233C' : 'none'}
                 />
               </div>
               <p className="mt-2 font-mono-telemetry text-3xl font-extrabold text-white tabular-nums">
-                {liveBpm !== null ? liveBpm : '—'}
+                {liveBpm !== null ? liveBpm : '--'}
                 <span className="ml-1 text-xs font-semibold text-slate-400">BPM</span>
               </p>
               <p className="mt-0.5 text-[11px] text-slate-400">
-                {liveBpm !== null ? currentZoneMeta.label : 'Pair BLE HR sensor above'}
+                {liveBpm !== null ? currentZoneMeta.label : 'No live HR sensor'}
               </p>
             </div>
 
@@ -472,50 +460,54 @@ export const TrackScreen: React.FC = () => {
                 <Flame className="h-4 w-4 text-amber-400" />
               </div>
               <p className="mt-2 font-mono-telemetry text-3xl font-extrabold text-white tabular-nums">
-                {Math.round(calories)}
+                {liveBpm !== null || hrHistory.length > 0 ? Math.round(calories) : '--'}
                 <span className="ml-1 text-xs font-semibold text-slate-400">kcal</span>
               </p>
               <p className="mt-0.5 text-[11px] text-slate-400">
-                Est. Strain {estimatedStrain.toFixed(1)}
+                {liveBpm !== null || hrHistory.length > 0
+                  ? `Est. Strain ${estimatedStrain.toFixed(1)}`
+                  : 'Syncs after workout'}
               </p>
             </div>
           </div>
 
-          {/* Live Heart-Rate Zone Bar (Zones 1–5) */}
-          <div className="rounded-2xl border border-white/10 bg-[#11141B] p-4 text-left">
-            <div className="mb-2.5 flex items-center justify-between text-xs">
-              <span className="font-bold text-white">Heart-Rate Zone</span>
-              <span className="font-mono-telemetry font-extrabold text-[#EF233C]">
-                {currentZoneMeta.label}
-              </span>
+          {/* Live Heart-Rate Zone Bar (Only shown when real BLE HR sensor is streaming) */}
+          {liveBpm !== null && (
+            <div className="rounded-2xl border border-white/10 bg-[#11141B] p-4 text-left">
+              <div className="mb-2.5 flex items-center justify-between text-xs">
+                <span className="font-bold text-white">Heart-Rate Zone</span>
+                <span className="font-mono-telemetry font-extrabold text-[#EF233C]">
+                  {currentZoneMeta.label}
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {HR_ZONES.map((z) => {
+                  const isActiveZone = z.zone === liveZone;
+                  const isPassed = z.zone <= liveZone;
+                  return (
+                    <div key={z.zone} className="space-y-1.5 text-center">
+                      <div
+                        className={`h-2.5 rounded-full transition-all ${
+                          isActiveZone ? 'scale-y-125 ring-2 ring-white/40' : ''
+                        }`}
+                        style={{
+                          backgroundColor: isPassed ? z.color : 'rgba(255,255,255,0.08)',
+                          opacity: isActiveZone ? 1 : isPassed ? 0.65 : 1,
+                        }}
+                      />
+                      <span
+                        className={`block font-mono-telemetry text-[10px] font-bold ${
+                          isActiveZone ? 'text-white' : 'text-slate-500'
+                        }`}
+                      >
+                        {z.short}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-            <div className="grid grid-cols-5 gap-1.5">
-              {HR_ZONES.map((z) => {
-                const isActiveZone = z.zone === liveZone;
-                const isPassed = z.zone <= liveZone;
-                return (
-                  <div key={z.zone} className="space-y-1.5 text-center">
-                    <div
-                      className={`h-2.5 rounded-full transition-all ${
-                        isActiveZone ? 'scale-y-125 ring-2 ring-white/40' : ''
-                      }`}
-                      style={{
-                        backgroundColor: isPassed ? z.color : 'rgba(255,255,255,0.08)',
-                        opacity: isActiveZone ? 1 : isPassed ? 0.65 : 1,
-                      }}
-                    />
-                    <span
-                      className={`block font-mono-telemetry text-[10px] font-bold ${
-                        isActiveZone ? 'text-white' : 'text-slate-500'
-                      }`}
-                    >
-                      {z.short}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          )}
 
           {bleHrState.error && (
             <p className="text-center text-[11px] text-amber-300">{bleHrState.error}</p>
@@ -595,6 +587,36 @@ export const TrackScreen: React.FC = () => {
 
   /* ── COMPLETED SUMMARY CARD ────────────────────────────────────────────── */
   if (sessionState === 'completed' && completedEntry) {
+    const liveSummary =
+      lastCompletedSummary &&
+      (lastCompletedSummary.id === completedEntry.id ||
+        lastCompletedSummary.completedAt === completedEntry.completedAt)
+        ? lastCompletedSummary
+        : completedEntry;
+    const isPendingWatchSync =
+      liveSummary.avgHr === null || liveSummary.caloriesBurned === null;
+
+    const handleRecheckHc = async () => {
+      setCheckingHc(true);
+      setHcFeedback(null);
+      try {
+        const res = await resyncWorkoutFromHealthConnect(liveSummary.id, {
+          requestPermissionsIfNeeded: true,
+        });
+        if (res.foundData) {
+          setHcFeedback('Synced real watch HR & Active Calories from Health Connect!');
+        } else if (res.error) {
+          setHcFeedback(res.error);
+        } else {
+          setHcFeedback(
+            'Still pending — no Health Connect samples found for this workout window yet.'
+          );
+        }
+      } finally {
+        setCheckingHc(false);
+      }
+    };
+
     return (
       <div className="mx-auto max-w-xl space-y-5 py-4">
         <div className="rounded-3xl border border-[#EF233C]/30 bg-[#11141B] p-6 text-center">
@@ -603,7 +625,7 @@ export const TrackScreen: React.FC = () => {
           </div>
           <h1 className="mt-3 text-2xl font-extrabold text-white">Session Logged</h1>
           <p className="mt-1 text-xs text-slate-400">
-            {completedEntry.workoutTitle} added to your training history · {streakDays}-day streak
+            {liveSummary.workoutTitle} added to your training history · {streakDays}-day streak
             active
           </p>
 
@@ -614,7 +636,7 @@ export const TrackScreen: React.FC = () => {
           >
             <div className="rounded-2xl bg-[#0A0C10] p-3">
               <p className="font-mono-telemetry text-base font-extrabold text-white tabular-nums">
-                {formatTabularTimer(completedEntry.durationSec)}
+                {formatTabularTimer(liveSummary.durationSec)}
               </p>
               <p className="text-[10px] text-slate-400">Duration</p>
             </div>
@@ -628,17 +650,46 @@ export const TrackScreen: React.FC = () => {
             )}
             <div className="rounded-2xl bg-[#0A0C10] p-3">
               <p className="font-mono-telemetry text-base font-extrabold text-[#EF233C] tabular-nums">
-                {completedEntry.caloriesBurned}
+                {liveSummary.caloriesBurned !== null ? (
+                  liveSummary.caloriesBurned
+                ) : (
+                  <span className="text-xs font-bold text-amber-300">Pending</span>
+                )}
               </p>
-              <p className="text-[10px] text-slate-400">Est. kcal</p>
+              <p className="text-[10px] text-slate-400">Active kcal</p>
             </div>
             <div className="rounded-2xl bg-[#0A0C10] p-3">
               <p className="font-mono-telemetry text-base font-extrabold text-white tabular-nums">
-                {completedEntry.avgHr !== null ? `${completedEntry.avgHr}` : '—'}
+                {liveSummary.avgHr !== null ? (
+                  `${liveSummary.avgHr}`
+                ) : (
+                  <span className="text-xs font-bold text-amber-300">Pending</span>
+                )}
               </p>
               <p className="text-[10px] text-slate-400">Avg BPM</p>
             </div>
           </div>
+
+          {isPendingWatchSync && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-amber-400/25 bg-amber-500/10 px-3.5 py-3 text-left">
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold text-amber-200">Pending watch sync</p>
+                <p className="mt-0.5 text-[11px] text-slate-300">
+                  {hcFeedback ??
+                    'Re-check Health Connect once your watch finishes syncing this workout.'}
+                </p>
+              </div>
+              <TactileButton
+                type="button"
+                disabled={checkingHc}
+                onClick={() => void handleRecheckHc()}
+                className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-extrabold text-[#0A0C10] disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${checkingHc ? 'animate-spin' : ''}`} />
+                {checkingHc ? 'Checking…' : 'Check Health Connect'}
+              </TactileButton>
+            </div>
+          )}
 
           <div className="mt-5 grid grid-cols-2 gap-3">
             <TactileButton

@@ -1,12 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import {
   Activity,
   ArrowRight,
   Bell,
-  Bluetooth,
   Check,
-  CircleDot,
   Crown,
   Dumbbell,
   Eye,
@@ -16,29 +14,28 @@ import {
   Lock,
   Moon,
   QrCode,
-  Search,
   Server,
   ShieldCheck,
   Sparkles,
   Watch,
   Wind,
-  X,
 } from 'lucide-react';
 import { SomatraLogo } from '../components/SomatraLogo';
 import {
   claimQrSignInSession,
+  formatAuthError,
   isEcosystemConfigured,
   isSelfHostedCustomServerActive,
+  normalizeAuthEmail,
+  resolveActiveSupabaseCredentials,
   signIn,
   signUp,
+  type FormattedAuthError,
 } from '../lib/ecosystem';
 import { useSomatra } from '../state/SomatraContext';
-import {
-  countUnlockedCapabilities,
-  WEARABLE_PROVIDER_ORDER,
-  WEARABLE_PROVIDERS_CATALOG,
-} from '../services/wearableAdapter';
-import type { FitnessGoalId, WearableCategory, WearableProviderId } from '../types/somatra';
+import { resolveOnboardingWearableSkipState } from '../services/userStatePersistence';
+import type { FitnessGoalId } from '../types/somatra';
+import { WearablePicker } from '../components/WearablePicker';
 import {
   GlowingRing,
   SOMATRA_SPRING,
@@ -54,6 +51,8 @@ export const Screen01Welcome: React.FC = () => {
   const {
     navigateTo,
     enterDemoMode,
+    completeAuthenticatedSignIn,
+    hasCompletedOnboarding,
     setCustomServerSheetOpen,
     customServerConfig,
     session,
@@ -65,7 +64,7 @@ export const Screen01Welcome: React.FC = () => {
   const [qrCodeInput, setQrCodeInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<FormattedAuthError | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const isSelfHosted = isSelfHostedCustomServerActive();
@@ -77,11 +76,11 @@ export const Screen01Welcome: React.FC = () => {
     setNotice(null);
 
     if (!configured) {
-      setError(
-        import.meta.env.DEV
+      setError({
+        message: import.meta.env.DEV
           ? 'Supabase is not configured in .env.local yet. Tap "Use Custom Server" below or launch Interactive Demo Mode to explore all 24 screens now.'
-          : 'Cloud sync is temporarily unavailable. Launch Interactive Demo Mode to explore Somatra now.'
-      );
+          : 'Cloud sync is temporarily unavailable. Launch Interactive Demo Mode to explore Somatra now.',
+      });
       return;
     }
 
@@ -89,31 +88,54 @@ export const Screen01Welcome: React.FC = () => {
     try {
       if (authMode === 'qr') {
         if (!qrCodeInput.trim()) {
-          setError('Paste a Power of Simple QR sign-in URI (pos://ecosystem-signin?...).');
+          setError({
+            message: 'Paste a Power of Simple QR sign-in URI (pos://ecosystem-signin?...).',
+          });
           return;
         }
-        await claimQrSignInSession(qrCodeInput.trim());
-        navigateTo('02_goals');
-      } else if (authMode === 'signup') {
-        if (password.length < 8) {
-          setError('Password must be at least 8 characters.');
-          return;
-        }
-        const res = await signUp(email.trim(), password);
-        if (res.session) {
-          navigateTo('02_goals');
+        const qrRes = await claimQrSignInSession(qrCodeInput.trim());
+        if (qrRes.session) {
+          await completeAuthenticatedSignIn(qrRes.session);
         } else {
-          setNotice('Account created! Confirm your email address, then sign in.');
-          setAuthMode('signin');
+          navigateTo('02_goals');
         }
       } else {
-        const res = await signIn(email.trim(), password);
-        if (res.session) {
-          navigateTo('02_goals');
+        const normalizedEmail = normalizeAuthEmail(email);
+        if (!normalizedEmail) {
+          setError({ message: 'Enter your email address.' });
+          return;
+        }
+        if (normalizedEmail !== email) {
+          setEmail(normalizedEmail);
+        }
+
+        if (authMode === 'signup') {
+          if (password.length < 8) {
+            setError({ message: 'Password must be at least 8 characters.' });
+            return;
+          }
+          const res = await signUp(normalizedEmail, password);
+          if (res.session) {
+            await completeAuthenticatedSignIn(res.session);
+          } else {
+            setNotice('Account created! Confirm your email address, then sign in.');
+            setAuthMode('signin');
+          }
+        } else {
+          const res = await signIn(normalizedEmail, password);
+          if (res.session) {
+            await completeAuthenticatedSignIn(res.session);
+          } else {
+            setError({
+              message: 'Sign-in did not return an active session.',
+              hint: 'Please confirm your email address or try signing in again.',
+            });
+          }
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed.');
+      const { supabaseUrl } = resolveActiveSupabaseCredentials();
+      setError(formatAuthError(err, { supabaseUrl, mode: authMode }));
     } finally {
       setBusy(false);
     }
@@ -167,7 +189,7 @@ export const Screen01Welcome: React.FC = () => {
             </p>
             <TactileButton
               type="button"
-              onClick={() => navigateTo('02_goals')}
+              onClick={() => navigateTo(hasCompletedOnboarding ? '05_home' : '02_goals')}
               className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-white py-3 text-sm font-bold text-[#0A0C10] transition hover:bg-slate-200"
             >
               Continue to Somatra
@@ -190,6 +212,7 @@ export const Screen01Welcome: React.FC = () => {
                   onClick={() => {
                     setAuthMode(tab.id);
                     setError(null);
+                    setNotice(null);
                   }}
                   className={`min-h-[38px] rounded-lg py-1.5 text-xs font-bold transition ${
                     authMode === tab.id
@@ -225,6 +248,11 @@ export const Screen01Welcome: React.FC = () => {
                     </label>
                     <input
                       type="email"
+                      inputMode="email"
+                      autoComplete="email"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="you@powerofsimple.com"
@@ -240,6 +268,7 @@ export const Screen01Welcome: React.FC = () => {
                     <div className="relative">
                       <input
                         type={showPassword ? 'text' : 'password'}
+                        autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="••••••••"
@@ -264,8 +293,16 @@ export const Screen01Welcome: React.FC = () => {
               )}
 
               {error && (
-                <div className="rounded-xl bg-[#EF233C]/12 p-2.5 text-xs text-rose-200 ring-1 ring-[#EF233C]/30">
-                  {error}
+                <div
+                  role="alert"
+                  className="rounded-xl bg-[#EF233C]/12 p-3 text-xs text-rose-100 ring-1 ring-[#EF233C]/35"
+                >
+                  <p className="font-semibold text-rose-100">{error.message}</p>
+                  {error.hint && (
+                    <p className="mt-1 text-[11px] leading-relaxed text-rose-200/80">
+                      {error.hint}
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -541,61 +578,22 @@ export const Screen02Goals: React.FC = () => {
 };
 
 /**
- * SCREEN 03: Wearable Pairing Hub (12-Device Device-Agnostic Catalog)
+ * SCREEN 03: Health Connect & Bluetooth HR Sensor Setup
  */
-type WearableFilterCategory = 'all' | WearableCategory;
-
-const WEARABLE_CATEGORY_FILTERS: Array<{ id: WearableFilterCategory; label: string }> = [
-  { id: 'all', label: 'All' },
-  { id: 'watches', label: 'Watches' },
-  { id: 'rings_bands', label: 'Rings & Bands' },
-  { id: 'sensors', label: 'Sensors' },
-];
-
-const getWearableCategoryIcon = (category: WearableCategory) => {
-  if (category === 'rings_bands') return CircleDot;
-  if (category === 'sensors') return Bluetooth;
-  return Watch;
-};
-
 export const Screen03Pairing: React.FC = () => {
   const {
-    connectWearable,
-    disconnectWearable,
+    activeWearableId,
+    isWearableConnected,
+    bleHrState,
+    isBleSavedConnected,
     navigateTo,
   } = useSomatra();
 
-  const [selectedWearableId, setSelectedWearableId] = useState<WearableProviderId | null>(null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<WearableFilterCategory>('all');
-
-  const filteredDevices = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return WEARABLE_PROVIDER_ORDER.map((id) => WEARABLE_PROVIDERS_CATALOG[id]).filter((device) => {
-      if (selectedCategory !== 'all' && device.category !== selectedCategory) {
-        return false;
-      }
-      if (!q) return true;
-      const haystack = [
-        device.displayName,
-        device.name,
-        device.shortName,
-        device.badge,
-        device.description,
-        ...device.highlights,
-      ]
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(q);
-    });
-  }, [searchQuery, selectedCategory]);
-
-  const selectedDevice = selectedWearableId
-    ? WEARABLE_PROVIDERS_CATALOG[selectedWearableId]
-    : null;
+  const hasAnyLinked =
+    isWearableConnected || bleHrState.status === 'connected' || isBleSavedConnected;
 
   return (
-    <div className="mx-auto max-w-3xl bg-[#0A0C10] space-y-5 pt-5 pb-28 sm:pt-8">
+    <div className="mx-auto max-w-2xl bg-[#0A0C10] space-y-5 pt-5 pb-28 sm:pt-8">
       <div className="space-y-4">
         <OnboardingStepHeader
           step={3}
@@ -603,182 +601,40 @@ export const Screen03Pairing: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                disconnectWearable();
-                navigateTo('04_baseline');
+                // Skip ONLY advances to the next step; never disconnects or clears an existing wearable.
+                const next = resolveOnboardingWearableSkipState({
+                  activeWearableId,
+                  isWearableConnected,
+                });
+                navigateTo(next.nextScreen);
               }}
               className="min-h-[36px] rounded-lg px-2 py-1 text-right text-xs font-medium text-slate-400 transition hover:text-white"
             >
-              Skip — Use without a wearable
+              {hasAnyLinked
+                ? 'Skip — Keep connected'
+                : 'Skip — Continue without connecting'}
             </button>
           }
         />
         <div>
           <h1 className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
-            Connect your wearable
+            Connect your health &amp; sensors
           </h1>
           <p className="mt-1.5 text-sm leading-relaxed text-slate-400">
-            Choose your primary wearable to personalize sleep, heart rate, and recovery insights.
-            You can switch anytime.
+            Link Google Health Connect for daily sleep &amp; biometrics, a Bluetooth HR monitor for
+            live workout BPM, or both at once.
           </p>
-        </div>
-
-        {/* Search Input & Category Filter Pills */}
-        <div className="space-y-3 pt-1">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search Garmin, Apple, WHOOP, Polar..."
-              aria-label="Search wearables"
-              className="w-full rounded-xl border border-white/10 bg-[#11141B] py-2.5 pl-10 pr-9 text-sm text-white placeholder:text-slate-500 transition focus:border-[#EF233C]/60 focus:outline-none focus:ring-1 focus:ring-[#EF233C]/30"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-slate-400 transition hover:bg-white/10 hover:text-white"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-
-          <div
-            className="flex flex-wrap items-center gap-2"
-            role="tablist"
-            aria-label="Wearable category filters"
-          >
-            {WEARABLE_CATEGORY_FILTERS.map((pill) => {
-              const active = selectedCategory === pill.id;
-              return (
-                <button
-                  key={pill.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setSelectedCategory(pill.id)}
-                  className={`min-h-[34px] rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
-                    active
-                      ? 'border-[#EF233C] bg-[#EF233C] text-white shadow-sm shadow-[#EF233C]/25'
-                      : 'border-white/10 bg-[#11141B] text-slate-300 hover:border-white/20 hover:text-white'
-                  }`}
-                >
-                  {pill.label}
-                </button>
-              );
-            })}
-          </div>
         </div>
       </div>
 
-      {filteredDevices.length === 0 ? (
-        <div className="rounded-2xl border border-white/10 bg-[#11141B] p-6 text-center">
-          <p className="text-sm font-semibold text-white">
-            No wearables match &ldquo;{searchQuery}&rdquo;
-          </p>
-          <p className="mt-1 text-xs text-slate-400">
-            Try searching another brand or reset your filters to browse all 12 supported devices.
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setSearchQuery('');
-              setSelectedCategory('all');
-            }}
-            className="mt-3 rounded-xl border border-white/15 bg-white/[0.06] px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/[0.12]"
-          >
-            Reset Filters
-          </button>
-        </div>
-      ) : (
-        <div className="grid gap-3.5 sm:grid-cols-2">
-          {filteredDevices.map((device) => {
-            const selected = selectedWearableId === device.id;
-            const counts = countUnlockedCapabilities(device.id);
-            const DeviceIcon = getWearableCategoryIcon(device.category);
-
-            return (
-              <TactileButton
-                key={device.id}
-                type="button"
-                onClick={() =>
-                  setSelectedWearableId((prev) => (prev === device.id ? null : device.id))
-                }
-                className={`flex h-full w-full flex-col justify-between rounded-2xl border p-4 text-left transition ${
-                  selected
-                    ? 'border-[#EF233C]/70 bg-[#11141B] ring-1 ring-[#EF233C]/30 shadow-lg shadow-[#EF233C]/10'
-                    : 'border-white/10 bg-[#11141B] hover:border-white/20'
-                }`}
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={`truncate rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                        selected
-                          ? 'border-[#EF233C]/40 bg-[#EF233C]/15 text-[#FF6B7B]'
-                          : 'border-white/10 bg-white/[0.05] text-slate-300'
-                      }`}
-                    >
-                      {device.badge}
-                    </span>
-                    <span className="shrink-0 font-mono-telemetry text-[11px] font-semibold text-slate-400">
-                      {counts.unlocked}/{counts.total} metrics
-                    </span>
-                  </div>
-
-                  <div className="mt-3.5 flex items-center justify-between gap-2.5">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <DeviceIcon
-                        className={`h-5 w-5 shrink-0 ${
-                          selected ? 'text-[#EF233C]' : 'text-white'
-                        }`}
-                      />
-                      <h3 className="truncate text-base font-bold text-white">
-                        {device.displayName}
-                      </h3>
-                    </div>
-                    {selected && (
-                      <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#EF233C]">
-                        <Check className="h-3 w-3 stroke-[3] text-white" />
-                      </div>
-                    )}
-                  </div>
-                  <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
-                    {device.description}
-                  </p>
-                </div>
-
-                <div className="mt-4 flex flex-wrap gap-1.5">
-                  {device.highlights.map((h) => (
-                    <span
-                      key={h}
-                      className="rounded-lg border border-white/[0.06] bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-slate-300"
-                    >
-                      {h}
-                    </span>
-                  ))}
-                </div>
-              </TactileButton>
-            );
-          })}
-        </div>
-      )}
+      <WearablePicker />
 
       <OnboardingStickyFooter
-        maxWidthClass="max-w-3xl"
+        maxWidthClass="max-w-2xl"
         onBack={() => navigateTo('02_goals')}
-        primaryLabel={selectedDevice ? `Pair ${selectedDevice.shortName}` : 'Select a wearable'}
-        onPrimary={() => {
-          if (!selectedWearableId) return;
-          connectWearable(selectedWearableId);
-          navigateTo('04_baseline');
-        }}
+        primaryLabel={hasAnyLinked ? 'Continue' : 'Continue without connecting'}
+        onPrimary={() => navigateTo('04_baseline')}
         primaryVariant="white"
-        primaryDisabled={!selectedDevice}
-        showPrimaryArrow={Boolean(selectedDevice)}
       />
     </div>
   );
@@ -789,8 +645,10 @@ export const Screen03Pairing: React.FC = () => {
  */
 export const Screen04Baseline: React.FC = () => {
   const {
-    activeWearableId,
     isWearableConnected,
+    bleHrState,
+    isBleSavedConnected,
+    bleSavedDeviceName,
     isPro,
     openProPaywall,
     morningBriefPreferences,
@@ -799,7 +657,23 @@ export const Screen04Baseline: React.FC = () => {
     navigateTo,
   } = useSomatra();
   const [sleepGoalHours, setSleepGoalHours] = useState(8);
-  const meta = isWearableConnected ? WEARABLE_PROVIDERS_CATALOG[activeWearableId] : null;
+  const isBleLinked = bleHrState.status === 'connected' || isBleSavedConnected;
+  const connectedLabel =
+    isWearableConnected && isBleLinked
+      ? 'Health Connect + BLE HR'
+      : isWearableConnected
+        ? 'Google Health Connect'
+        : isBleLinked
+          ? bleHrState.deviceName ?? bleSavedDeviceName ?? 'Bluetooth HR Monitor (BLE)'
+          : null;
+  const connectedViaLabel =
+    isWearableConnected && isBleLinked
+      ? 'Google Health Connect & Bluetooth LE (0x180D)'
+      : isWearableConnected
+        ? 'Synced via Google Health Connect'
+        : isBleLinked
+          ? 'Connected via Bluetooth LE (0x180D)'
+          : null;
 
   const sleepProgressPct = ((sleepGoalHours - 6) / (9.5 - 6)) * 100;
   const formattedSleepGoal =
@@ -814,13 +688,13 @@ export const Screen04Baseline: React.FC = () => {
             Baseline &amp; Telemetry Permissions
           </h1>
           <p className="mt-1.5 text-sm leading-relaxed text-slate-400">
-            {meta ? (
+            {connectedLabel ? (
               <>
                 Preparing automatic baseline calibration for{' '}
-                <span className="font-semibold text-white">{meta.name}</span>.
+                <span className="font-semibold text-white">{connectedLabel}</span>.
               </>
             ) : (
-              'Set your personal sleep target and preferences. You can pair a wearable anytime in Settings.'
+              'Set your personal sleep target and preferences. You can connect Health Connect or a BLE sensor anytime in Settings.'
             )}
           </p>
         </div>
@@ -830,37 +704,35 @@ export const Screen04Baseline: React.FC = () => {
         <div className="flex flex-col items-center justify-center rounded-2xl border border-white/10 bg-[#11141B] p-5 text-center">
           <div
             className={`flex h-16 w-16 items-center justify-center rounded-full border ${
-              meta
+              connectedLabel
                 ? 'border-[#EF233C]/40 bg-[#EF233C]/12 text-[#EF233C]'
                 : 'border-white/15 bg-white/[0.05] text-slate-300'
             }`}
           >
-            {meta ? <Activity className="h-7 w-7" /> : <Watch className="h-7 w-7" />}
+            {connectedLabel ? <Activity className="h-7 w-7" /> : <Watch className="h-7 w-7" />}
           </div>
           <span
             className={`mt-3.5 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-              meta
+              connectedLabel
                 ? 'border-[#EF233C]/35 bg-[#EF233C]/12 text-[#FF6B7B]'
                 : 'border-white/10 bg-white/[0.05] text-slate-300'
             }`}
           >
             <span
-              className={`h-1.5 w-1.5 rounded-full ${meta ? 'bg-[#EF233C]' : 'bg-slate-400'}`}
+              className={`h-1.5 w-1.5 rounded-full ${connectedLabel ? 'bg-[#EF233C]' : 'bg-slate-400'}`}
             />
-            {meta ? 'Ready to Sync · Auto-Calibrating' : 'No Wearable Paired'}
+            {connectedLabel ? 'Ready to Sync · Auto-Calibrating' : 'No Sensor Linked Yet'}
           </span>
           <p className="mt-2.5 text-sm font-bold text-white">
-            {meta ? meta.name : 'Manual Tracking Ready'}
+            {connectedLabel ?? 'Manual Tracking Ready'}
           </p>
           <p className="mt-1 max-w-[240px] text-xs leading-relaxed text-slate-400">
-            {meta
+            {connectedLabel
               ? 'Learns your RHR & HRV baseline over your first 3–5 nights.'
-              : 'Log workouts and sleep right away. Connect a wearable anytime for automatic baselines.'}
+              : 'Log workouts and sleep right away. Connect Health Connect or a BLE strap anytime in Settings.'}
           </p>
-          {meta && (
-            <p className="mt-2 text-[11px] font-medium text-slate-500">
-              {meta.connectedViaLabel}
-            </p>
+          {connectedViaLabel && (
+            <p className="mt-2 text-[11px] font-medium text-slate-500">{connectedViaLabel}</p>
           )}
         </div>
 
@@ -870,8 +742,8 @@ export const Screen04Baseline: React.FC = () => {
             <div className="min-w-0">
               <p className="text-xs font-semibold text-white">Resting HR &amp; HRV Baselines</p>
               <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
-                {meta
-                  ? 'Auto-calibrates from synced Health history or over your first 3–5 days of wear.'
+                {connectedLabel
+                  ? 'Auto-calibrates from synced Health Connect history or over your first 3–5 days of wear.'
                   : 'Auto-calibrates once you pair a wearable—using synced Health history or your first 3–5 days of wear.'}
               </p>
             </div>

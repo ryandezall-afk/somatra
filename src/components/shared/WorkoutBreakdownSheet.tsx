@@ -490,7 +490,14 @@ export const WorkoutBreakdownSheet: React.FC<WorkoutBreakdownSheetProps> = ({ lo
                       </span>
                     </div>
                     <p className="mt-1.5 truncate font-mono-telemetry text-sm font-extrabold text-white">
-                      {log.caloriesBurned} <span className="text-[11px] font-semibold text-slate-400">kcal</span>
+                      {log.caloriesBurned !== null ? (
+            <>
+              {log.caloriesBurned}{' '}
+              <span className="text-[11px] font-semibold text-slate-400">kcal</span>
+            </>
+          ) : (
+            <span className="text-xs font-semibold text-amber-300">Pending sync</span>
+          )}
                     </p>
                   </div>
 

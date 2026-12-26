@@ -52,6 +52,7 @@ import {
   filterCuratedSessions,
   formatCuratedDateLabel,
 } from '../services/curatedSessions';
+import { formatActiveIntegrationsSyncBanner } from '../services/userStatePersistence';
 import {
   BODY_FOCUS_QUICK_FILTERS,
   getCompactCardTagPills,
@@ -434,8 +435,13 @@ export const CuratedSessionCard: React.FC<{
 export const Screen05Home: React.FC = () => {
   const {
     todayPlatformSessions,
-    activeWearableId,
+    isDemoMode,
+    isWearableConnected,
     hasTelemetry,
+    healthConnectLastSyncedAt,
+    bleHrState,
+    isBleSavedConnected,
+    bleSavedDeviceName,
     workoutLogs,
     streakDays,
     setFilters,
@@ -507,7 +513,13 @@ export const Screen05Home: React.FC = () => {
     setCarouselPaused(false);
   };
 
-  const wearable = WEARABLE_PROVIDERS_CATALOG[activeWearableId];
+  const syncBannerText = formatActiveIntegrationsSyncBanner({
+    isDemoMode,
+    healthConnectConnected: isWearableConnected,
+    healthConnectLastSyncedAt,
+    bleConnected: bleHrState.status === 'connected' || isBleSavedConnected,
+    bleDeviceName: bleHrState.deviceName ?? bleSavedDeviceName,
+  });
 
   // 7-day consistency indicators computed from REAL workoutLogs
   const last7DaysActivity = useMemo(() => {
@@ -531,11 +543,7 @@ export const Screen05Home: React.FC = () => {
     <div className="space-y-6">
       {/* Clean Header Row + Inline Circular Quick Log (+) Button */}
       <div className="space-y-0.5">
-        <p className="truncate text-xs font-semibold text-slate-400">
-          {hasTelemetry
-            ? `Synced with ${wearable.name} · ${wearable.lastSyncedLabel}`
-            : 'No wearable connected · Workouts & manual logs sync to Supabase'}
-        </p>
+        <p className="truncate text-xs font-semibold text-slate-400">{syncBannerText}</p>
         <div className="flex items-center justify-between gap-3">
           <h1 className="min-w-0 truncate text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
             {hasTelemetry ? "Today's Readiness" : "Today's Training Hub"}

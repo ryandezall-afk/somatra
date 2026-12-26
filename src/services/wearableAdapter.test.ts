@@ -9,10 +9,12 @@ import {
 } from './wearableAdapter';
 import type { WearableProviderId } from '../types/somatra';
 
-test('Wearable registry exposes all 12 wearables with exact metric counts', () => {
+test('Wearable registry exposes real integrations and all 12 demo wearables with exact metric counts', () => {
   assert.equal(WEARABLE_PROVIDER_ORDER.length, 12);
 
   const expectedCounts: Record<WearableProviderId, number> = {
+    health_connect: 11,
+    ble_hr: 2,
     apple_watch: 10,
     garmin: 11,
     samsung_galaxy: 10,
@@ -27,7 +29,7 @@ test('Wearable registry exposes all 12 wearables with exact metric counts', () =
     basic_band: 2,
   };
 
-  for (const id of WEARABLE_PROVIDER_ORDER) {
+  for (const id of ['health_connect', 'ble_hr', ...WEARABLE_PROVIDER_ORDER] as WearableProviderId[]) {
     const meta = WEARABLE_PROVIDERS_CATALOG[id];
     assert.ok(meta, `Missing catalog entry for ${id}`);
     const counts = countUnlockedCapabilities(id);

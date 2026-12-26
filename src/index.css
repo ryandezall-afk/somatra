@@ -95,6 +95,28 @@
   border: 1px solid rgba(255, 255, 255, 0.10);
 }
 
+.somatra-nav-glass {
+  background: rgba(18, 21, 28, 0.75);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.somatra-nav-bottom-blur {
+  height: calc(74px + var(--safe-bottom));
+  background: linear-gradient(
+    to top,
+    rgba(10, 12, 16, 0.92) 0%,
+    rgba(10, 12, 16, 0.62) 48%,
+    rgba(10, 12, 16, 0) 100%
+  );
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.85) 38%, black 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.85) 38%, black 100%);
+}
+
 /* Domain Gradients */
 .grad-activity {
   background: linear-gradient(135deg, #00F5A0 0%, #00D9F5 100%);
@@ -184,15 +206,15 @@
 }
 
 .main-safe-bottom {
-  padding-bottom: calc(104px + var(--safe-bottom));
+  padding-bottom: calc(88px + var(--safe-bottom));
 }
 
 .main-safe-bottom-mini {
-  padding-bottom: calc(180px + var(--safe-bottom));
+  padding-bottom: calc(164px + var(--safe-bottom));
 }
 
 .mini-player-safe-bottom {
-  bottom: calc(88px + var(--safe-bottom));
+  bottom: calc(74px + var(--safe-bottom));
 }
 
 /* Tablet Landscape & Wide Side-by-Side Workout Player Grid */

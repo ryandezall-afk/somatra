@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { LayoutGroup } from 'motion/react';
 import { SomatraProvider, useSomatra } from './state/SomatraContext';
+import { SomatraLogo } from './components/SomatraLogo';
 import { SomatraSplash } from './components/SomatraSplash';
 import { ScreenTransition } from './components/motion/MotionPrimitives';
 import { AppShell } from './components/layout/AppShell';
@@ -56,7 +57,7 @@ function resetViewportScroll(container?: HTMLElement | null): void {
 }
 
 const ScreenRouter: React.FC = () => {
-  const { currentScreen, activePrimaryTab, navDirection } = useSomatra();
+  const { currentScreen, activePrimaryTab, navDirection, isAuthHydrating } = useSomatra();
   const mainContainerRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -68,6 +69,21 @@ const ScreenRouter: React.FC = () => {
   useEffect(() => {
     resetViewportScroll(mainContainerRef.current);
   }, [currentScreen, activePrimaryTab]);
+
+  if (isAuthHydrating) {
+    return (
+      <div
+        role="status"
+        aria-label="Loading Somatra"
+        className="flex min-h-screen w-full flex-col items-center justify-center bg-[#0A0C10] px-6 text-center"
+      >
+        <SomatraLogo variant="lockup" size={56} />
+        <div className="mt-6 h-1 w-24 overflow-hidden rounded-full bg-white/10">
+          <div className="h-full w-1/2 animate-pulse rounded-full bg-[#EF233C]" />
+        </div>
+      </div>
+    );
+  }
 
   const renderScreen = () => {
     switch (currentScreen) {

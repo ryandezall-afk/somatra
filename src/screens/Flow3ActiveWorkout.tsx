@@ -48,7 +48,6 @@ import {
   formatMinutesToHm,
   SLEEP_QUICK_TAGS,
 } from '../services/sleepAnalytics';
-import { WEARABLE_PROVIDERS_CATALOG } from '../services/wearableAdapter';
 import {
   computeTrainingLoad,
   computeWorkoutTimeMetrics,
@@ -136,7 +135,6 @@ export const Screen09ActivePlayer: React.FC = () => {
   const {
     activeWorkout,
     selectedVideo,
-    activeWearableId,
     hasTelemetry,
     bleHrState,
     connectBleHrSensor,
@@ -193,11 +191,11 @@ export const Screen09ActivePlayer: React.FC = () => {
     isMinimized: false,
     isFullscreen: localFallbackFullscreen,
     isPauseOverlayOpen: false,
-    liveHrBpm: hasTelemetry ? 138 : null,
-    liveZone: hasTelemetry ? (3 as const) : null,
+    liveHrBpm: null,
+    liveZone: null,
     liveCalories: 0,
     accumulatedCalories: 0,
-    hrHistory: hasTelemetry ? [104, 112, 118, 125, 131, 136, 138] : [],
+    hrHistory: [],
     effortLevel: 'Moderate' as const,
     selectedRpe: 6,
     hasUserSelectedEffort: false,
@@ -363,7 +361,6 @@ export const Screen09ActivePlayer: React.FC = () => {
     setPlayerDuration(session.video.durationSec);
   }, [session.video.youtubeVideoId, session.video.durationSec]);
 
-  const wearable = WEARABLE_PROVIDERS_CATALOG[activeWearableId];
   const zoneInfo = session.liveZone ? ZONE_META[session.liveZone] : null;
   const effortMeta = EFFORT_LEVEL_META[session.effortLevel];
 
@@ -516,11 +513,12 @@ export const Screen09ActivePlayer: React.FC = () => {
     .filter((v) => v.id !== session.video.id)
     .slice(0, 3);
 
-  const burnBarFilled = hasTelemetry && session.liveZone
+  const hasLiveBleHr = session.liveHrBpm !== null;
+  const burnBarFilled = hasLiveBleHr && session.liveZone
     ? session.liveZone
     : effortMeta.segments;
-  const burnBarTotal = hasTelemetry && session.liveZone ? 5 : 4;
-  const burnBarColor = hasTelemetry && zoneInfo ? zoneInfo.color : effortMeta.color;
+  const burnBarTotal = hasLiveBleHr && session.liveZone ? 5 : 4;
+  const burnBarColor = hasLiveBleHr && zoneInfo ? zoneInfo.color : effortMeta.color;
 
   const scrubProgressPct =
     effectiveVideoDuration > 0
@@ -725,43 +723,53 @@ export const Screen09ActivePlayer: React.FC = () => {
                       </AnimatePresence>
                     </button>
 
-                    {/* Top-Right Compact Glass Pill: Live BPM + Calories */}
+                    {/* Top-Right Compact Glass Pill: Real BLE BPM or No-Sensor Indicator */}
                     <div className="flex shrink-0 flex-col items-end gap-0.5 rounded-xl border border-white/10 bg-[#0A0C10]/65 px-3 py-1.5 text-right backdrop-blur-md">
                       <div className="flex items-center gap-1.5">
                         <span className="relative flex h-2 w-2 shrink-0">
-                          {hasTelemetry && session.liveHrBpm !== null && (
+                          {hasLiveBleHr && (
                             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#EF233C] opacity-75" />
                           )}
-                          <span className="relative inline-flex h-2 w-2 rounded-full bg-[#EF233C]" />
+                          <span
+                            className={`relative inline-flex h-2 w-2 rounded-full ${
+                              hasLiveBleHr ? 'bg-[#EF233C]' : 'bg-slate-500'
+                            }`}
+                          />
                         </span>
                         <span
                           className={`font-mono-telemetry font-black leading-none text-white ${
                             isTvMode ? 'text-base sm:text-2xl' : 'text-xs sm:text-sm'
                           }`}
                         >
-                          {hasTelemetry && session.liveHrBpm !== null ? (
+                          {hasLiveBleHr && session.liveHrBpm !== null ? (
                             <AnimatedNumber value={session.liveHrBpm} suffix=" BPM" />
                           ) : (
-                            <span className="text-white/75">— BPM</span>
+                            <span className="text-white/75">-- BPM</span>
                           )}
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-1.5 font-mono-telemetry text-[10px] font-bold leading-tight text-amber-300 sm:text-[11px]">
-                        <Flame className="h-3 w-3 text-amber-400" />
-                        <AnimatedNumber value={session.liveCalories} suffix=" kcal" />
-                        {hasTelemetry && zoneInfo && (
-                          <span
-                            className="rounded-full px-1.5 py-0.5 text-[9px] font-extrabold leading-none"
-                            style={{
-                              backgroundColor: zoneInfo.bg,
-                              color: zoneInfo.color,
-                            }}
-                          >
-                            {zoneInfo.short}
-                          </span>
-                        )}
-                      </div>
+                      {hasLiveBleHr ? (
+                        <div className="flex items-center gap-1.5 font-mono-telemetry text-[10px] font-bold leading-tight text-amber-300 sm:text-[11px]">
+                          <Flame className="h-3 w-3 text-amber-400" />
+                          <AnimatedNumber value={session.liveCalories} suffix=" kcal" />
+                          {zoneInfo && (
+                            <span
+                              className="rounded-full px-1.5 py-0.5 text-[9px] font-extrabold leading-none"
+                              style={{
+                                backgroundColor: zoneInfo.bg,
+                                color: zoneInfo.color,
+                              }}
+                            >
+                              {zoneInfo.short}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-[10px] font-medium leading-tight text-slate-400">
+                          No live HR sensor
+                        </span>
+                      )}
                     </div>
                 </div>
               )}
@@ -1105,9 +1113,9 @@ export const Screen09ActivePlayer: React.FC = () => {
                     </div>
                     <div className="flex items-center gap-2">
                       <span className="rounded-full bg-white/10 px-3 py-1.5 font-mono-telemetry text-xs font-bold text-slate-200">
-                        {hasTelemetry && session.liveHrBpm !== null
-                          ? `${wearable.shortName} · ${session.liveHrBpm} BPM`
-                          : 'No Watch Linked'}
+                        {hasLiveBleHr && session.liveHrBpm !== null
+                          ? `BLE HR · ${session.liveHrBpm} BPM`
+                          : 'No live HR sensor'}
                       </span>
                       {isFullscreen && (
                         <TactileButton
@@ -1189,15 +1197,15 @@ export const Screen09ActivePlayer: React.FC = () => {
             </AnimatePresence>
           </div>
 
-          {/* Live HR Curve (or Connect Wearable Empty State) + Creator Follow Footer */}
+          {/* Live BLE HR Curve (or No Live HR Sensor State) + Creator Follow Footer */}
           {!isFullscreen && (
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="rounded-2xl somatra-card p-4">
-                {hasTelemetry && session.hrHistory.length > 1 ? (
+                {session.hrHistory.length > 1 ? (
                   <>
                     <div className="mb-2 flex items-center justify-between text-xs">
                       <span className="font-bold text-slate-300">
-                        Live Heart Rate ({wearable.shortName})
+                        Live Heart Rate ({bleHrState.deviceName ?? 'BLE Sensor'})
                       </span>
                       <span className="font-mono-telemetry text-rose-400">
                         Peak {Math.max(...session.hrHistory)} BPM
@@ -1208,9 +1216,10 @@ export const Screen09ActivePlayer: React.FC = () => {
                 ) : (
                   <div className="flex flex-col justify-between gap-3 py-1">
                     <div>
-                      <p className="text-xs font-bold text-white">Live Heart Rate: —</p>
+                      <p className="text-xs font-bold text-white">Live Heart Rate: -- BPM</p>
                       <p className="mt-0.5 text-[11px] text-slate-400">
-                        No wearable connected. Duration &amp; estimated calories still log automatically.
+                        No live HR sensor connected. Pair a BLE strap for live BPM, or watch HR &amp;
+                        calories will sync via Health Connect after finishing.
                       </p>
                     </div>
                     <TactileButton
@@ -1218,8 +1227,8 @@ export const Screen09ActivePlayer: React.FC = () => {
                       onClick={() => navigateTo('20_settings_pro')}
                       className="inline-flex min-h-[44px] w-fit items-center gap-1.5 rounded-xl bg-[#EF233C]/15 px-3.5 py-2 text-xs font-bold text-[#EF233C] ring-1 ring-[#EF233C]/30"
                     >
-                      <Watch className="h-3.5 w-3.5" />
-                      Connect Wearable
+                      <Bluetooth className="h-3.5 w-3.5" />
+                      Connect HR Sensor
                     </TactileButton>
                   </div>
                 )}
@@ -1284,12 +1293,20 @@ export const Screen09ActivePlayer: React.FC = () => {
 
                 <div className="text-right">
                   <div className="flex items-center justify-end gap-1.5 font-mono-telemetry text-lg font-black text-red-400">
-                    <Heart className="h-4 w-4 fill-red-500 text-red-500" />
-                    {hasTelemetry && session.liveHrBpm !== null ? `${session.liveHrBpm}` : '—'}
+                    <Heart
+                      className={`h-4 w-4 ${
+                        hasLiveBleHr ? 'fill-red-500 text-red-500' : 'text-slate-500'
+                      }`}
+                    />
+                    {hasLiveBleHr && session.liveHrBpm !== null ? `${session.liveHrBpm}` : '--'}
                     <span className="text-xs font-bold text-slate-400">BPM</span>
                   </div>
-                  <p className="mt-0.5 font-mono-telemetry text-xs font-bold text-amber-300">
-                    {session.liveCalories} kcal
+                  <p className="mt-0.5 font-mono-telemetry text-xs font-bold text-slate-400">
+                    {hasLiveBleHr ? (
+                      <span className="text-amber-300">{session.liveCalories} kcal</span>
+                    ) : (
+                      'No live HR sensor'
+                    )}
                   </p>
                 </div>
               </div>
@@ -1520,7 +1537,7 @@ export const FloatingWorkoutMiniPlayer: React.FC = () => {
                 {formatClockTimer(activeWorkout.elapsedSec)}
               </span>
               <span className="text-rose-400">
-                {activeWorkout.liveHrBpm !== null ? `${activeWorkout.liveHrBpm} BPM` : '— BPM'}
+                {activeWorkout.liveHrBpm !== null ? `${activeWorkout.liveHrBpm} BPM` : '-- BPM'}
               </span>
               <span className="hidden text-amber-300 sm:inline">{activeWorkout.liveCalories} kcal</span>
             </div>
@@ -1576,12 +1593,15 @@ export const Screen11PostWorkoutSummary: React.FC = () => {
   const {
     lastCompletedSummary,
     updateLastCompletedRpe,
+    resyncWorkoutFromHealthConnect,
     navigateTo,
     setQuickLogSheetOpen,
   } = useSomatra();
 
   const summary = lastCompletedSummary;
   const [rpe, setRpe] = useState<number>(summary?.rpe ?? 7);
+  const [checkingHc, setCheckingHc] = useState(false);
+  const [hcFeedback, setHcFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     if (summary) {
@@ -1592,6 +1612,29 @@ export const Screen11PostWorkoutSummary: React.FC = () => {
   if (!summary) {
     return null;
   }
+
+  const isPendingWatchSync = summary.avgHr === null || summary.caloriesBurned === null;
+
+  const handleRecheckHealthConnect = async () => {
+    setCheckingHc(true);
+    setHcFeedback(null);
+    try {
+      const res = await resyncWorkoutFromHealthConnect(summary.id, {
+        requestPermissionsIfNeeded: true,
+      });
+      if (res.foundData) {
+        setHcFeedback('Synced real watch Heart Rate & Active Calories from Health Connect!');
+      } else if (res.error) {
+        setHcFeedback(res.error);
+      } else {
+        setHcFeedback(
+          'Still pending — no watch samples in Health Connect for this workout window yet. Try again after your watch syncs.'
+        );
+      }
+    } finally {
+      setCheckingHc(false);
+    }
+  };
 
   const zones = summary.hrZones
     ? [
@@ -1630,15 +1673,24 @@ export const Screen11PostWorkoutSummary: React.FC = () => {
             strokeWidth={12}
             domain="activity"
             centerContent={
-              <div>
-                <AnimatedNumber
-                  value={summary.caloriesBurned}
-                  className="text-3xl font-extrabold text-white"
-                />
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#00F5A0]">
-                  Active kcal
-                </p>
-              </div>
+              summary.caloriesBurned !== null ? (
+                <div>
+                  <AnimatedNumber
+                    value={summary.caloriesBurned}
+                    className="text-3xl font-extrabold text-white"
+                  />
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#00F5A0]">
+                    Active kcal
+                  </p>
+                </div>
+              ) : (
+                <div className="px-2">
+                  <p className="font-mono-telemetry text-2xl font-extrabold text-slate-300">—</p>
+                  <p className="mt-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                    Pending watch sync
+                  </p>
+                </div>
+              )
             }
           />
         </div>
@@ -1652,17 +1704,46 @@ export const Screen11PostWorkoutSummary: React.FC = () => {
           </div>
           <div className="rounded-2xl bg-white/[0.04] p-3">
             <p className="font-mono-telemetry text-lg font-extrabold text-rose-400">
-              {summary.avgHr !== null ? <AnimatedNumber value={summary.avgHr} suffix=" BPM" /> : '—'}
+              {summary.avgHr !== null ? (
+                <AnimatedNumber value={summary.avgHr} suffix=" BPM" />
+              ) : (
+                <span className="text-xs font-bold text-amber-300">Pending</span>
+              )}
             </p>
             <p className="text-[11px] text-slate-400">Avg Heart Rate</p>
           </div>
           <div className="rounded-2xl bg-white/[0.04] p-3">
             <p className="font-mono-telemetry text-lg font-extrabold text-amber-400">
-              {summary.maxHr !== null ? <AnimatedNumber value={summary.maxHr} suffix=" BPM" /> : '—'}
+              {summary.maxHr !== null ? (
+                <AnimatedNumber value={summary.maxHr} suffix=" BPM" />
+              ) : (
+                <span className="text-xs font-bold text-amber-300">Pending</span>
+              )}
             </p>
             <p className="text-[11px] text-slate-400">Peak Heart Rate</p>
           </div>
         </div>
+
+        {isPendingWatchSync && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/25 bg-amber-500/10 px-4 py-3 text-left">
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-bold text-amber-200">Pending watch sync</p>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-300">
+                {hcFeedback ??
+                  'No watch HR or Active Calories synced to Health Connect for this workout window yet.'}
+              </p>
+            </div>
+            <TactileButton
+              type="button"
+              disabled={checkingHc}
+              onClick={() => void handleRecheckHealthConnect()}
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-extrabold text-[#0A0C10] transition hover:bg-slate-200 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingHc ? 'animate-spin' : ''}`} />
+              {checkingHc ? 'Checking…' : 'Check Health Connect'}
+            </TactileButton>
+          </div>
+        )}
       </div>
 
       {/* HR Zone Breakdown & RPE 1-10 Effort Rating */}
@@ -1692,17 +1773,28 @@ export const Screen11PostWorkoutSummary: React.FC = () => {
           ) : (
             <div className="flex flex-col items-start justify-between gap-3 rounded-2xl bg-white/[0.03] p-4">
               <p className="text-xs text-slate-400">
-                No wearable heart-rate telemetry recorded for this session. Duration, calories, and
-                RPE are saved to your training log.
+                Pending watch sync — once your watch syncs heart rate to Health Connect (or when
+                using a live BLE strap), real HR zones will appear here automatically.
               </p>
-              <TactileButton
-                type="button"
-                onClick={() => navigateTo('20_settings_pro')}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#EF233C]/15 px-3 py-2 text-xs font-bold text-[#EF233C]"
-              >
-                <Watch className="h-3.5 w-3.5" />
-                Connect Wearable
-              </TactileButton>
+              <div className="flex flex-wrap items-center gap-2">
+                <TactileButton
+                  type="button"
+                  disabled={checkingHc}
+                  onClick={() => void handleRecheckHealthConnect()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/15 disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${checkingHc ? 'animate-spin' : ''}`} />
+                  {checkingHc ? 'Checking…' : 'Check Health Connect'}
+                </TactileButton>
+                <TactileButton
+                  type="button"
+                  onClick={() => navigateTo('20_settings_pro')}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#EF233C]/15 px-3 py-2 text-xs font-bold text-[#EF233C]"
+                >
+                  <Watch className="h-3.5 w-3.5" />
+                  Manage Sensors
+                </TactileButton>
+              </div>
             </div>
           )}
         </div>

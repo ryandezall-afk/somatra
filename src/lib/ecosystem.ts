@@ -19,9 +19,7 @@ import {
   removeUserServer,
   resetEcosystemClientForTests,
   serverFetch,
-  signIn,
   signOut,
-  signUp,
   syncPreferences,
   updateProfile,
   upsertUserServer,
@@ -304,6 +302,143 @@ export async function resetToOfficialCloud(): Promise<void> {
   });
 }
 
+export interface FormattedAuthError {
+  message: string;
+  hint?: string;
+}
+
+/**
+ * Normalizes an email address before calling Supabase auth so Android keyboard
+ * autofill capitalization and trailing spaces never trigger `400 Invalid login credentials`.
+ */
+export function normalizeAuthEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+function extractSupabaseHost(supabaseUrl?: string): string | null {
+  if (!supabaseUrl) return null;
+  try {
+    return new URL(supabaseUrl).host || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts and formats the actual Supabase auth error message cleanly for the UI,
+ * pairing the exact provider error with actionable guidance for invalid credentials,
+ * unconfirmed emails, or unreachable/wrong servers.
+ */
+export function formatAuthError(
+  err: unknown,
+  options?: { supabaseUrl?: string; mode?: 'signin' | 'signup' | 'qr' }
+): FormattedAuthError {
+  const errObj =
+    typeof err === 'object' && err !== null ? (err as Record<string, unknown>) : null;
+
+  const rawCandidates = [
+    err instanceof Error ? err.message : '',
+    typeof errObj?.error_description === 'string' ? errObj.error_description : '',
+    typeof errObj?.msg === 'string' ? errObj.msg : '',
+    typeof errObj?.message === 'string' ? errObj.message : '',
+    typeof err === 'string' ? err : '',
+  ];
+  const rawMessage = rawCandidates.find((m) => m.trim().length > 0)?.trim() ?? '';
+  const status = typeof errObj?.status === 'number' ? errObj.status : undefined;
+  const code = typeof errObj?.code === 'string' ? errObj.code.toLowerCase() : '';
+  const lower = rawMessage.toLowerCase();
+  const host = extractSupabaseHost(options?.supabaseUrl);
+
+  const displayMessage =
+    rawMessage || (status ? `Authentication failed (HTTP ${status}).` : 'Authentication failed.');
+
+  if (code === 'email_not_confirmed' || lower.includes('email not confirmed')) {
+    return {
+      message: displayMessage,
+      hint: 'Check your inbox and confirm your email address before signing in.',
+    };
+  }
+
+  if (
+    code === 'invalid_credentials' ||
+    lower.includes('invalid login credentials') ||
+    lower.includes('invalid credentials')
+  ) {
+    return {
+      message: displayMessage,
+      hint: host
+        ? `Double-check your email and password, or confirm this account exists on ${host}.`
+        : 'Double-check your email and password and try again.',
+    };
+  }
+
+  const isServerOrNetworkError =
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('network request failed') ||
+    lower.includes('load failed') ||
+    lower.includes('fetch failed') ||
+    lower.includes('invalid api key') ||
+    lower.includes('no api key') ||
+    lower.includes('unexpected token') ||
+    status === 401 ||
+    status === 404 ||
+    (typeof status === 'number' && status >= 500);
+
+  if (isServerOrNetworkError) {
+    return {
+      message: displayMessage,
+      hint: host
+        ? `Could not authenticate with ${host}. Check your connection or verify you are pointing to the right server.`
+        : 'Could not reach the authentication server. Check your connection or server configuration.',
+    };
+  }
+
+  return { message: displayMessage };
+}
+
+export async function signIn(
+  email: string,
+  password: string
+): Promise<{ session: Session | null; user: User | null }> {
+  ensureEcosystemInitialized(false);
+  const supabase = getEcosystemClient();
+  if (!supabase) {
+    throw new Error('Supabase is not configured. Check your server configuration and try again.');
+  }
+  const normalizedEmail = normalizeAuthEmail(email);
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email: normalizedEmail,
+    password,
+  });
+  if (error) {
+    throw error;
+  }
+  return { session: data.session, user: data.user };
+}
+
+export async function signUp(
+  email: string,
+  password: string,
+  metadata?: { username?: string; avatar_url?: string }
+): Promise<{ session: Session | null; user: User | null }> {
+  ensureEcosystemInitialized(false);
+  const supabase = getEcosystemClient();
+  if (!supabase) {
+    throw new Error('Supabase is not configured. Check your server configuration and try again.');
+  }
+  const normalizedEmail = normalizeAuthEmail(email);
+  const { data, error } = await supabase.auth.signUp({
+    email: normalizedEmail,
+    password,
+    options: metadata ? { data: metadata } : undefined,
+  });
+  if (error) {
+    throw error;
+  }
+  return { session: data.session, user: data.user };
+}
+
 export function getCachedEcosystemAccessToken(): string | null {
   return cachedAccessToken;
 }
@@ -343,9 +478,7 @@ export {
   probeServerHealth,
   removeUserServer,
   serverFetch,
-  signIn,
   signOut,
-  signUp,
   syncPreferences,
   updateProfile,
   upsertUserServer,

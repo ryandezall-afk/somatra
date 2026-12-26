@@ -2,8 +2,10 @@ import React, { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
+  Activity,
   ArrowLeft,
   Bell,
+  Bluetooth,
   Bookmark,
   Check,
   CheckCircle2,
@@ -44,20 +46,19 @@ import {
   useEntitlementDetails,
 } from '../services/entitlement';
 import {
-  countUnlockedCapabilities,
-  WEARABLE_PROVIDER_ORDER,
-  WEARABLE_PROVIDERS_CATALOG,
-} from '../services/wearableAdapter';
+  formatRelativeSyncTime,
+} from '../services/userStatePersistence';
+import { WEARABLE_PROVIDERS_CATALOG } from '../services/wearableAdapter';
 import { formatDurationLabel } from '../services/youtubeCatalog';
 import type {
   FitnessGoalId,
   FitnessVideo,
   ScreenId,
-  WearableCategory,
 } from '../types/somatra';
 import { WorkoutCatalogCard } from './Flow2Discovery';
 import { SomatraLogo } from '../components/SomatraLogo';
 import { triggerSomatraSplashReplay } from '../components/SomatraSplash';
+import { WearablePicker } from '../components/WearablePicker';
 import {
   GlassBottomSheet,
   SOMATRA_SPRING,
@@ -713,8 +714,6 @@ export const Screen19ProfileWearables: React.FC = () => {
     friendRequests,
     sendFriendInvite,
     respondToFriendInvite,
-    isPro,
-    openProPaywall,
     navigateTo,
   } = useSomatra();
 
@@ -835,56 +834,6 @@ export const Screen19ProfileWearables: React.FC = () => {
           <span>Settings</span>
         </TactileButton>
       </div>
-
-      {/* Somatra Pro Banner (Profile) */}
-      {isPro ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#EF233C]/30 bg-[#11141B] px-4 py-3">
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EF233C]/15 px-2.5 py-1 text-[11px] font-extrabold text-[#EF233C]">
-              <Crown className="h-3.5 w-3.5" />
-              Somatra Pro Active
-            </span>
-            <span className="text-xs text-slate-400">Full biometrics &amp; BLE HR unlocked</span>
-          </div>
-          <a
-            href="https://play.google.com/store/account/subscriptions"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-xs font-bold text-slate-300 underline-offset-2 transition hover:text-white hover:underline"
-          >
-            Manage Subscription
-          </a>
-        </div>
-      ) : (
-        <div className="relative overflow-hidden rounded-2xl border border-[#EF233C]/35 bg-[#11141B] p-4">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -right-10 -top-10 h-32 w-32 rounded-full bg-[#EF233C]/20 blur-2xl"
-          />
-          <div className="relative flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-[#EF233C]">
-                <Crown className="h-3.5 w-3.5" />
-                Somatra Pro
-              </div>
-              <p className="mt-0.5 text-sm font-extrabold text-white">
-                Unlock Full Biometrics &amp; Live BLE Heart Rate
-              </p>
-              <p className="text-[11px] text-slate-400">
-                Sleep stages, 7-day Health Connect sync &amp; +30% Intensity XP
-              </p>
-            </div>
-            <TactileButton
-              type="button"
-              onClick={() => openProPaywall()}
-              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-[#EF233C] px-4 py-2 text-xs font-extrabold text-white shadow-md shadow-[#EF233C]/30"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              Upgrade to Pro
-            </TactileButton>
-          </div>
-        </div>
-      )}
 
       {/* League Banner Card */}
       <div className="relative overflow-hidden rounded-3xl border border-white/10 bg-[#11141B] p-5">
@@ -1233,8 +1182,6 @@ export const Screen20SettingsPro: React.FC = () => {
     isWearableConnected,
     hasTelemetry,
     activeWearableId,
-    setActiveWearableId,
-    connectWearable,
     disconnectWearable,
     healthConnectAvailable,
     healthConnectSyncing,
@@ -1242,6 +1189,9 @@ export const Screen20SettingsPro: React.FC = () => {
     healthConnectStatusMessage,
     syncHealthConnect,
     bleHrState,
+    isBleSavedConnected,
+    bleSavedDeviceName,
+    connectBleHrSensor,
     disconnectBleHrSensor,
     selectedGoals,
     toggleGoal,
@@ -1268,27 +1218,18 @@ export const Screen20SettingsPro: React.FC = () => {
   const [qrError, setQrError] = useState<string | null>(null);
   const [exportedMsg, setExportedMsg] = useState<string | null>(null);
   const [wearableSetupOpen, setWearableSetupOpen] = useState(false);
-  const [wearableCategoryFilter, setWearableCategoryFilter] = useState<'all' | WearableCategory>(
-    'all'
-  );
+  const [wearableConnectedNotice, setWearableConnectedNotice] = useState<string | null>(null);
   const [manualSyncFeedback, setManualSyncFeedback] = useState(false);
 
-  const activeWearableMeta = WEARABLE_PROVIDERS_CATALOG[activeWearableId];
-  const activeWearableCounts = countUnlockedCapabilities(activeWearableId);
-  const isBleConnected = bleHrState.status === 'connected';
-  const hasAnyConnectedWearable = hasTelemetry || isBleConnected;
-
-  const filteredSetupWearables = useMemo(() => {
-    if (wearableCategoryFilter === 'all') return WEARABLE_PROVIDER_ORDER;
-    return WEARABLE_PROVIDER_ORDER.filter(
-      (id) => WEARABLE_PROVIDERS_CATALOG[id].category === wearableCategoryFilter
-    );
-  }, [wearableCategoryFilter]);
+  const isBleLiveConnected = bleHrState.status === 'connected';
+  const isBleLinked = isBleLiveConnected || isBleSavedConnected;
+  const isHealthConnectLinked = isDemoMode ? hasTelemetry : isWearableConnected;
+  const hasAnyConnectedWearable = isHealthConnectLinked || isBleLinked;
 
   const handleSyncConnectedWearable = async () => {
     if (healthConnectAvailable) {
       await syncHealthConnect({
-        wearableProvider: activeWearableId,
+        wearableProvider: 'health_connect',
         requestPermissionsIfNeeded: true,
       });
       return;
@@ -1298,11 +1239,10 @@ export const Screen20SettingsPro: React.FC = () => {
   };
 
   const formattedLastSynced = useMemo(() => {
-    if (!healthConnectLastSyncedAt) return activeWearableMeta.lastSyncedLabel;
-    const parsed = new Date(healthConnectLastSyncedAt);
-    if (Number.isNaN(parsed.getTime())) return activeWearableMeta.lastSyncedLabel;
-    return `Synced ${parsed.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
-  }, [healthConnectLastSyncedAt, activeWearableMeta.lastSyncedLabel]);
+    const relative = formatRelativeSyncTime(healthConnectLastSyncedAt);
+    if (relative) return `Synced ${relative}`;
+    return isDemoMode ? 'Synced just now' : 'Ready to sync';
+  }, [healthConnectLastSyncedAt, isDemoMode]);
 
   const handleExportJson = () => {
     const payload = {
@@ -1388,17 +1328,17 @@ export const Screen20SettingsPro: React.FC = () => {
 
         {hasAnyConnectedWearable ? (
           <div className="space-y-2.5">
-            {hasTelemetry && (
+            {isHealthConnectLinked && (
               <div className="rounded-2xl border border-[#EF233C]/40 bg-[#EF233C]/[0.07] p-3.5">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-3">
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EF233C]/15 text-[#EF233C] ring-1 ring-[#EF233C]/30">
-                      <Watch className="h-4.5 w-4.5" />
+                      <Activity className="h-4.5 w-4.5" />
                     </div>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <h3 className="truncate text-sm font-bold text-white">
-                          {activeWearableMeta.name}
+                          Google Health Connect
                         </h3>
                         <span className="inline-flex items-center gap-1 rounded-full bg-[#00F5A0]/15 px-2 py-0.5 text-[10px] font-bold text-[#00F5A0] ring-1 ring-[#00F5A0]/30">
                           <span className="h-1.5 w-1.5 rounded-full bg-[#00F5A0]" />
@@ -1406,15 +1346,15 @@ export const Screen20SettingsPro: React.FC = () => {
                         </span>
                       </div>
                       <p className="mt-0.5 truncate text-[11px] text-slate-400">
-                        {activeWearableMeta.bridgeLabel} · {formattedLastSynced}
+                        Daily Health &amp; Sleep · {formattedLastSynced}
                       </p>
                     </div>
                   </div>
                 </div>
 
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/8 pt-2.5">
-                  <span className="font-mono-telemetry text-[11px] font-semibold text-slate-300">
-                    {activeWearableCounts.unlocked}/{activeWearableCounts.total} sensors active
+                  <span className="text-[11px] font-medium text-slate-400">
+                    Sleep, HRV, SpO2, steps &amp; workouts
                   </span>
 
                   <div className="flex items-center gap-2">
@@ -1452,28 +1392,55 @@ export const Screen20SettingsPro: React.FC = () => {
               </div>
             )}
 
-            {isBleConnected && (
-              <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#0A0C10]/70 p-3.5">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <h3 className="truncate text-sm font-bold text-white">
-                      {bleHrState.deviceName ?? 'Bluetooth HR Sensor'}
-                    </h3>
-                    <span className="rounded-full bg-[#00F5A0]/15 px-2 py-0.5 text-[10px] font-bold text-[#00F5A0]">
-                      Live BLE
-                    </span>
+            {isBleLinked && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#0A0C10]/70 p-3.5">
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#00F5A0]/12 text-[#00F5A0] ring-1 ring-[#00F5A0]/25">
+                    <Bluetooth className="h-4.5 w-4.5" />
                   </div>
-                  <p className="mt-0.5 font-mono-telemetry text-[11px] text-slate-400">
-                    {bleHrState.liveBpm !== null ? `${bleHrState.liveBpm} bpm` : 'Heart-rate strap'}
-                  </p>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="truncate text-sm font-bold text-white">
+                        {bleHrState.deviceName ??
+                          bleSavedDeviceName ??
+                          'Bluetooth HR Monitor (BLE)'}
+                      </h3>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          isBleLiveConnected
+                            ? 'bg-[#00F5A0]/15 text-[#00F5A0]'
+                            : 'bg-white/10 text-slate-300'
+                        }`}
+                      >
+                        {isBleLiveConnected ? 'Live BLE' : 'Paired BLE'}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 font-mono-telemetry text-[11px] text-slate-400">
+                      {isBleLiveConnected && bleHrState.liveBpm !== null
+                        ? `${bleHrState.liveBpm} bpm · Live HR zones`
+                        : 'BLE Heart Rate Monitor (0x180D)'}
+                    </p>
+                  </div>
                 </div>
-                <TactileButton
-                  type="button"
-                  onClick={() => void disconnectBleHrSensor()}
-                  className="inline-flex min-h-[34px] shrink-0 items-center rounded-xl bg-[#EF233C]/15 px-3 py-1.5 text-[11px] font-bold text-[#EF233C] ring-1 ring-[#EF233C]/35"
-                >
-                  Disconnect
-                </TactileButton>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  {!isBleLiveConnected && (
+                    <TactileButton
+                      type="button"
+                      onClick={() => void connectBleHrSensor()}
+                      className="inline-flex min-h-[34px] items-center rounded-xl bg-white/8 px-3 py-1.5 text-[11px] font-bold text-slate-200 ring-1 ring-white/10 hover:bg-white/14"
+                    >
+                      Reconnect
+                    </TactileButton>
+                  )}
+                  <TactileButton
+                    type="button"
+                    onClick={() => void disconnectBleHrSensor()}
+                    className="inline-flex min-h-[34px] shrink-0 items-center rounded-xl bg-[#EF233C]/15 px-3 py-1.5 text-[11px] font-bold text-[#EF233C] ring-1 ring-[#EF233C]/35"
+                  >
+                    Disconnect
+                  </TactileButton>
+                </div>
               </div>
             )}
           </div>
@@ -1483,110 +1450,36 @@ export const Screen20SettingsPro: React.FC = () => {
               <Watch className="h-4 w-4" />
             </div>
             <p className="text-xs leading-relaxed text-slate-400">
-              No wearable linked — tap <strong className="text-white">+</strong> to connect a device
-              and unlock continuous biometrics.
+              No integration linked — tap <strong className="text-white">+</strong> to connect
+              Google Health Connect or a Bluetooth HR monitor.
             </p>
+          </div>
+        )}
+        {wearableConnectedNotice && (
+          <div className="flex items-center gap-2 rounded-xl bg-emerald-500/12 px-3 py-2 text-xs font-semibold text-emerald-200 ring-1 ring-emerald-500/30">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#00F5A0]" />
+            <span>{wearableConnectedNotice}</span>
           </div>
         )}
       </div>
 
-      {/* Wearable Setup Flow Modal Sheet */}
+      {/* Wearable & Sensor Integrations Modal Sheet */}
       <GlassBottomSheet
         open={wearableSetupOpen}
         onClose={() => setWearableSetupOpen(false)}
-        title="Connect a Wearable"
-        subtitle="Select your watch, smart ring, or sensor to sync continuous biometrics"
+        title="Connect Health & Sensors"
+        subtitle="Link Google Health Connect, a Bluetooth HR monitor, or both at the same time"
         maxWidthClass="max-w-xl"
+        bodyScrollMode="custom"
       >
-        <div className="space-y-3.5">
-          {/* Category Filter Chips */}
-          <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-            {(
-              [
-                { id: 'all', label: 'All Devices' },
-                { id: 'watches', label: 'Watches' },
-                { id: 'rings_bands', label: 'Rings & Bands' },
-                { id: 'sensors', label: 'Sensors' },
-              ] as const
-            ).map((cat) => {
-              const selected = wearableCategoryFilter === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setWearableCategoryFilter(cat.id)}
-                  className={`min-h-[36px] shrink-0 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
-                    selected
-                      ? 'bg-white text-[#0A0C10]'
-                      : 'border border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  {cat.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Supported Wearables List */}
-          <div className="grid gap-2.5 sm:grid-cols-2">
-            {filteredSetupWearables.map((id) => {
-              const meta = WEARABLE_PROVIDERS_CATALOG[id];
-              const isActive = hasTelemetry && id === activeWearableId;
-              const counts = countUnlockedCapabilities(id);
-              return (
-                <TactileButton
-                  key={id}
-                  type="button"
-                  onClick={() => {
-                    setActiveWearableId(id);
-                    if (!isDemoMode) connectWearable(id);
-                    setWearableSetupOpen(false);
-                  }}
-                  className={`flex flex-col justify-between rounded-2xl border p-3.5 text-left transition ${
-                    isActive
-                      ? 'border-[#EF233C] bg-[#EF233C]/10'
-                      : 'border-white/10 bg-[#0A0C10]/80 hover:border-white/25 hover:bg-white/[0.04]'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <Watch
-                        className="h-4 w-4 shrink-0"
-                        style={{ color: isActive ? '#EF233C' : '#94A3B8' }}
-                      />
-                      <div className="min-w-0">
-                        <h3 className="truncate text-xs font-bold text-white sm:text-sm">
-                          {meta.name}
-                        </h3>
-                        <p className="truncate text-[11px] text-slate-400">{meta.bridgeLabel}</p>
-                      </div>
-                    </div>
-                    {isActive ? (
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-[#EF233C]" />
-                    ) : (
-                      <span className="shrink-0 rounded-full bg-white/8 px-2.5 py-0.5 text-[10px] font-bold text-slate-200">
-                        Connect
-                      </span>
-                    )}
-                  </div>
-
-                  <p className="mt-2 line-clamp-2 text-[11px] leading-relaxed text-slate-400">
-                    {meta.description}
-                  </p>
-
-                  <div className="mt-2.5 flex items-center justify-between border-t border-white/6 pt-2 font-mono-telemetry text-[10px] text-slate-400">
-                    <span>
-                      {counts.unlocked}/{counts.total} sensors
-                    </span>
-                    <span className={isActive ? 'font-bold text-[#00F5A0]' : ''}>
-                      {isActive ? 'Connected' : meta.badge}
-                    </span>
-                  </div>
-                </TactileButton>
-              );
-            })}
-          </div>
-        </div>
+        <WearablePicker
+          scrollableList
+          onConnected={(_integration, label) => {
+            setWearableSetupOpen(false);
+            setWearableConnectedNotice(`Connected ${label}.`);
+            globalThis.setTimeout(() => setWearableConnectedNotice(null), 3500);
+          }}
+        />
       </GlassBottomSheet>
 
       {/* Fitness Goals */}
@@ -1720,53 +1613,52 @@ export const Screen20SettingsPro: React.FC = () => {
 
       {/* Account, Baseline & Privacy */}
       <div className="space-y-3 rounded-3xl border border-white/10 bg-[#11141B] p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-extrabold text-white">Account &amp; Privacy</h2>
-            <p className="text-xs text-slate-400">
-              {accountEmail ?? 'Local Demo Mode'} ·{' '}
-              {session ? 'RLS Cloud Sync Active' : 'Connect account anytime'}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <TactileButton
-              type="button"
-              onClick={handleExportJson}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white/8 px-3 py-2 text-xs font-bold text-white hover:bg-white/14"
-            >
-              <Download className="h-3.5 w-3.5 text-slate-300" />
-              Export JSON
-            </TactileButton>
+        <div>
+          <h2 className="text-sm font-extrabold text-white">Account &amp; Privacy</h2>
+          <p className="text-xs text-slate-400">
+            {accountEmail ?? 'Local Demo Mode'} ·{' '}
+            {session ? 'RLS Cloud Sync Active' : 'Connect account anytime'}
+          </p>
+        </div>
 
-            {session ? (
-              <>
-                <TactileButton
-                  type="button"
-                  onClick={handleGenerateQr}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white/8 px-3 py-2 text-xs font-bold text-white"
-                >
-                  <QrCode className="h-3.5 w-3.5" />
-                  Phone QR
-                </TactileButton>
-                <TactileButton
-                  type="button"
-                  onClick={() => void signOutAccount()}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#EF233C]/15 px-3 py-2 text-xs font-bold text-[#EF233C]"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  Sign Out
-                </TactileButton>
-              </>
-            ) : (
+        <div className={session ? 'grid grid-cols-3 gap-2' : 'grid grid-cols-2 gap-2'}>
+          <TactileButton
+            type="button"
+            onClick={handleExportJson}
+            className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white/8 px-2 py-2.5 text-xs font-bold text-white transition hover:bg-white/14"
+          >
+            <Download className="h-3.5 w-3.5 shrink-0 text-slate-300" />
+            <span>Export JSON</span>
+          </TactileButton>
+
+          {session ? (
+            <>
               <TactileButton
                 type="button"
-                onClick={() => navigateTo('01_welcome')}
-                className="min-h-[40px] rounded-xl bg-white px-4 py-2 text-xs font-extrabold text-[#0A0C10]"
+                onClick={handleGenerateQr}
+                className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white/8 px-2 py-2.5 text-xs font-bold text-white transition hover:bg-white/14"
               >
-                Sign In
+                <QrCode className="h-3.5 w-3.5 shrink-0" />
+                <span>Phone QR</span>
               </TactileButton>
-            )}
-          </div>
+              <TactileButton
+                type="button"
+                onClick={() => void signOutAccount()}
+                className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#EF233C]/15 px-2 py-2.5 text-xs font-bold text-[#EF233C] transition hover:bg-[#EF233C]/25"
+              >
+                <LogOut className="h-3.5 w-3.5 shrink-0" />
+                <span>Sign Out</span>
+              </TactileButton>
+            </>
+          ) : (
+            <TactileButton
+              type="button"
+              onClick={() => navigateTo('01_welcome')}
+              className="inline-flex min-h-[40px] w-full items-center justify-center whitespace-nowrap rounded-xl bg-white px-2 py-2.5 text-xs font-extrabold text-[#0A0C10]"
+            >
+              Sign In
+            </TactileButton>
+          )}
         </div>
 
         {exportedMsg && (
@@ -1886,52 +1778,54 @@ export const Screen20SettingsPro: React.FC = () => {
         </div>
       </div>
 
-      {/* Launch Intro & Developer Mode */}
-      <div className="grid gap-3.5 sm:grid-cols-2">
-        <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#11141B] p-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0A0C10] ring-1 ring-white/10">
-              <SomatraLogo variant="icon" size={24} />
+      {/* Launch Intro & Developer Mode (DEV only) */}
+      {import.meta.env.DEV && (
+        <div className="grid gap-3.5 sm:grid-cols-2">
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#11141B] p-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0A0C10] ring-1 ring-white/10">
+                <SomatraLogo variant="icon" size={24} />
+              </div>
+              <div>
+                <h3 className="text-xs font-bold text-white">Launch Intro</h3>
+                <p className="text-[11px] text-slate-400">Replay Somatra splash</p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-xs font-bold text-white">Launch Intro</h3>
-              <p className="text-[11px] text-slate-400">Replay Somatra splash</p>
-            </div>
+            <TactileButton
+              type="button"
+              onClick={triggerSomatraSplashReplay}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-white/8 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/14"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-[#EF233C]" />
+              Replay
+            </TactileButton>
           </div>
-          <TactileButton
-            type="button"
-            onClick={triggerSomatraSplashReplay}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-white/8 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/14"
-          >
-            <RotateCcw className="h-3.5 w-3.5 text-[#EF233C]" />
-            Replay
-          </TactileButton>
-        </div>
 
-        <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#11141B] p-4">
-          <div>
-            <h3 className="text-xs font-bold text-white">Developer Mode</h3>
-            <p className="text-[11px] text-slate-400">Show flow switcher in header</p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={isDevMode}
-            onClick={() => setDevMode(!isDevMode)}
-            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border transition ${
-              isDevMode
-                ? 'border-[#EF233C]/60 bg-[#EF233C]'
-                : 'border-white/15 bg-[#0A0C10]'
-            }`}
-          >
-            <span
-              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
-                isDevMode ? 'translate-x-6' : 'translate-x-1'
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#11141B] p-4">
+            <div>
+              <h3 className="text-xs font-bold text-white">Developer Mode</h3>
+              <p className="text-[11px] text-slate-400">Show flow switcher in header</p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={isDevMode}
+              onClick={() => setDevMode(!isDevMode)}
+              className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border transition ${
+                isDevMode
+                  ? 'border-[#EF233C]/60 bg-[#EF233C]'
+                  : 'border-white/15 bg-[#0A0C10]'
               }`}
-            />
-          </button>
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                  isDevMode ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

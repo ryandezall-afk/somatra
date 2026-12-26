@@ -78,6 +78,7 @@ export interface StoredWorkoutLogMeta {
   videos?: WorkoutLogEntry['videos'];
   activityType?: string;
   startedAt?: string;
+  endedAt?: string;
 }
 
 function readWorkoutLogMetaMap(): Record<string, StoredWorkoutLogMeta> {
@@ -93,6 +94,7 @@ export function saveLocalWorkoutLogMeta(logId: string, entry: WorkoutLogEntry): 
     videos: entry.videos,
     activityType: entry.activityType,
     startedAt: entry.startedAt,
+    endedAt: entry.endedAt ?? entry.completedAt,
   };
   // Cap map size to 250 recent entries
   const keys = Object.keys(map);
@@ -319,10 +321,18 @@ export async function fetchWorkoutLogsFromSupabase(): Promise<WorkoutLogEntry[] 
       sessionId: meta?.sessionId,
       sessionName: meta?.sessionName,
       videos: meta?.videos,
-      activityType: meta?.activityType,
-      startedAt: meta?.startedAt,
+      activityType:
+        typeof row.activity_type === 'string' ? row.activity_type : meta?.activityType,
+      startedAt: typeof row.started_at === 'string' ? row.started_at : meta?.startedAt,
+      endedAt:
+        typeof row.ended_at === 'string'
+          ? row.ended_at
+          : meta?.endedAt ?? String(row.completed_at ?? new Date().toISOString()),
       durationSec: Number(row.duration_sec) || 0,
-      caloriesBurned: Number(row.calories_burned) || 0,
+      caloriesBurned:
+        row.calories_burned === null || row.calories_burned === undefined
+          ? null
+          : Number(row.calories_burned),
       avgHr: row.avg_hr != null ? Number(row.avg_hr) : null,
       maxHr: row.max_hr != null ? Number(row.max_hr) : null,
       hrZones:
@@ -359,6 +369,8 @@ export async function syncWorkoutLogToSupabase(entry: WorkoutLogEntry): Promise<
     source: entry.source,
     source_type: inferredSourceType,
     activity_type: entry.activityType ?? null,
+    started_at: entry.startedAt ?? null,
+    ended_at: entry.endedAt ?? entry.completedAt,
     duration_sec: entry.durationSec,
     calories_burned: entry.caloriesBurned,
     avg_hr: entry.avgHr ?? null,
@@ -376,12 +388,28 @@ export async function syncWorkoutLogToSupabase(entry: WorkoutLogEntry): Promise<
     .select('id')
     .single();
 
-  // Graceful fallback if migration 008 hasn't been applied to the remote DB yet
-  if (error && (error.message.includes('source_type') || error.message.includes('activity_type'))) {
-    const { source_type: _st, activity_type: _at, ...legacyPayload } = fullPayload;
+  // Graceful fallback if new columns (`started_at`/`ended_at`/`source_type`/`activity_type`) or nullable calories_burned aren't migrated yet
+  if (
+    error &&
+    (error.message.includes('source_type') ||
+      error.message.includes('activity_type') ||
+      error.message.includes('started_at') ||
+      error.message.includes('ended_at') ||
+      error.message.includes('calories_burned'))
+  ) {
+    const {
+      source_type: _st,
+      activity_type: _at,
+      started_at: _sa,
+      ended_at: _ea,
+      ...legacyPayload
+    } = fullPayload;
     const retry = await supabase
       .from('fitness_workout_logs')
-      .insert(legacyPayload)
+      .insert({
+        ...legacyPayload,
+        calories_burned: legacyPayload.calories_burned ?? 0,
+      })
       .select('id')
       .single();
     data = retry.data;
@@ -396,6 +424,48 @@ export async function syncWorkoutLogToSupabase(entry: WorkoutLogEntry): Promise<
   }
 
   return String(data.id);
+}
+
+export async function updateWorkoutLogTelemetryInSupabase(
+  logId: string,
+  patch: {
+    avgHr: number | null;
+    maxHr: number | null;
+    hrZones?: HrZoneDistribution | null;
+    caloriesBurned: number | null;
+    wearableProvider?: WearableProviderId | null;
+  }
+): Promise<boolean> {
+  const supabase = getEcosystemClient();
+  if (!supabase) return false;
+  const session = await getSession();
+  if (!session?.user?.id) return false;
+
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(logId);
+  if (!isUuid) return false;
+
+  const updatePayload: Record<string, unknown> = {
+    avg_hr: patch.avgHr,
+    max_hr: patch.maxHr,
+    hr_zones: patch.hrZones ?? {},
+  };
+  if (patch.caloriesBurned !== null) {
+    updatePayload.calories_burned = patch.caloriesBurned;
+  }
+  if (patch.wearableProvider !== undefined) {
+    updatePayload.wearable_provider = patch.wearableProvider;
+  }
+
+  const { error } = await supabase
+    .from('fitness_workout_logs')
+    .update(updatePayload)
+    .eq('id', logId)
+    .eq('user_id', session.user.id);
+
+  if (error) {
+    console.warn('[SomatraSync] Failed to update workout telemetry:', error.message);
+  }
+  return !error;
 }
 
 export async function updateWorkoutLogRpeInSupabase(

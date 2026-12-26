@@ -5,8 +5,10 @@ import {
   _setProductionCloudLockForTests,
   applyCustomSupabaseConfig,
   CUSTOM_SUPABASE_STORAGE_KEY,
+  formatAuthError,
   getCustomSupabaseConfig,
   isSelfHostedCustomServerActive,
+  normalizeAuthEmail,
   resolveActiveSupabaseCredentials,
   SOMATRA_AUTH_STORAGE_KEY,
   somatraPersistentStorage,
@@ -71,4 +73,34 @@ test('Production cloud lock ignores leftover custom server localStorage and uses
     else process.env.VITE_SUPABASE_ANON_KEY = prevKey;
     _resetSomatraEcosystemForTests();
   }
+});
+
+test('normalizeAuthEmail trims whitespace and lowercases mobile autofill input', () => {
+  assert.equal(normalizeAuthEmail('  Athlete.Name@Example.COM \n'), 'athlete.name@example.com');
+  assert.equal(normalizeAuthEmail('user@powerofsimple.com '), 'user@powerofsimple.com');
+  assert.equal(normalizeAuthEmail('   '), '');
+});
+
+test('formatAuthError surfaces actual Supabase auth messages with actionable guidance', () => {
+  const invalidCreds = formatAuthError(
+    { message: 'Invalid login credentials', status: 400, code: 'invalid_credentials' },
+    { supabaseUrl: 'https://demo-project.supabase.co' }
+  );
+  assert.equal(invalidCreds.message, 'Invalid login credentials');
+  assert.match(invalidCreds.hint ?? '', /demo-project\.supabase\.co/);
+
+  const unconfirmed = formatAuthError(new Error('Email not confirmed'));
+  assert.equal(unconfirmed.message, 'Email not confirmed');
+  assert.match(unconfirmed.hint ?? '', /confirm your email/i);
+
+  const wrongServer = formatAuthError(
+    { message: 'Failed to fetch', status: 404 },
+    { supabaseUrl: 'https://wrong.example.com' }
+  );
+  assert.equal(wrongServer.message, 'Failed to fetch');
+  assert.match(wrongServer.hint ?? '', /wrong\.example\.com/);
+
+  const genericSupabase = formatAuthError(new Error('User already registered'));
+  assert.equal(genericSupabase.message, 'User already registered');
+  assert.equal(genericSupabase.hint, undefined);
 });

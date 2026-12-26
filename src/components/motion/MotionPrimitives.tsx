@@ -3,6 +3,7 @@ import {
   AnimatePresence,
   animate,
   motion,
+  useDragControls,
   useMotionValue,
   useTransform,
   type Transition,
@@ -466,8 +467,23 @@ export const GlassBottomSheet: React.FC<{
   subtitle?: string;
   children: React.ReactNode;
   maxWidthClass?: string;
-}> = ({ open, onClose, title, subtitle, children, maxWidthClass = 'max-w-xl' }) => {
+  /**
+   * - `'auto'` (default): the sheet body scrolls vertically while the header stays pinned.
+   * - `'custom'`: the sheet body is a non-scrolling flex column so children can pin their
+   *   own controls (e.g., a search bar) above an internal `flex-1 overflow-y-auto` scroll region.
+   */
+  bodyScrollMode?: 'auto' | 'custom';
+}> = ({
+  open,
+  onClose,
+  title,
+  subtitle,
+  children,
+  maxWidthClass = 'max-w-xl',
+  bodyScrollMode = 'auto',
+}) => {
   const dragY = useMotionValue(0);
+  const dragControls = useDragControls();
   const backdropOpacity = useTransform(dragY, [0, 260], [1, 0.2]);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
@@ -497,8 +513,9 @@ export const GlassBottomSheet: React.FC<{
           />
 
           <motion.div
-            ref={scrollContainerRef}
             drag="y"
+            dragControls={dragControls}
+            dragListener={false}
             dragConstraints={{ top: 0, bottom: 320 }}
             dragElastic={{ top: 0.05, bottom: 0.45 }}
             style={{ y: dragY }}
@@ -511,27 +528,42 @@ export const GlassBottomSheet: React.FC<{
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: '100%', opacity: 0 }}
             transition={SOMATRA_SPRING}
-            className={`relative z-10 w-full ${maxWidthClass} max-h-[88dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl somatra-glass-strong p-5 pb-safe-sheet shadow-2xl`}
+            className={`relative z-10 flex w-full ${maxWidthClass} max-h-[85dvh] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl somatra-glass-strong p-5 pb-safe-sheet shadow-2xl`}
           >
-            {/* Drag Handle Pill */}
-            <div className="mx-auto mb-3.5 h-1.5 w-11 rounded-full bg-white/20" />
+            {/* Fixed Sheet Header + Drag Handle (drag starts only here so body scrolling is never hijacked) */}
+            <div
+              onPointerDown={(e) => dragControls.start(e)}
+              className="shrink-0 touch-none"
+            >
+              <div className="mx-auto mb-3.5 h-1.5 w-11 cursor-grab rounded-full bg-white/20 active:cursor-grabbing" />
 
-            <div className="mb-4 flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h3 className="text-lg font-bold tracking-tight text-white">{title}</h3>
-                {subtitle && <p className="mt-0.5 text-xs text-slate-400">{subtitle}</p>}
+              <div className="mb-4 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="text-lg font-bold tracking-tight text-white">{title}</h3>
+                  {subtitle && <p className="mt-0.5 text-xs text-slate-400">{subtitle}</p>}
+                </div>
+                <TactileButton
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={onClose}
+                  aria-label="Close sheet"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/8 text-slate-300 hover:bg-white/15 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </TactileButton>
               </div>
-              <TactileButton
-                type="button"
-                onClick={onClose}
-                aria-label="Close sheet"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/8 text-slate-300 hover:bg-white/15 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </TactileButton>
             </div>
 
-            {children}
+            {bodyScrollMode === 'custom' ? (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>
+            ) : (
+              <div
+                ref={scrollContainerRef}
+                className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+              >
+                {children}
+              </div>
+            )}
           </motion.div>
         </div>
       )}

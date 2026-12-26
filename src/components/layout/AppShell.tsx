@@ -50,6 +50,7 @@ export const AppShell: React.FC<{
     navigateTo,
     session,
     accountEmail,
+    isPro,
     gamificationProfile,
     activeWorkout,
     setCustomServerSheetOpen,
@@ -69,7 +70,8 @@ export const AppShell: React.FC<{
     currentScreen.startsWith('03_') ||
     currentScreen.startsWith('04_');
   const isOnboarding = isWelcome || isOnboardingStep;
-  const showHeader = !isWelcome && (!isOnboardingStep || isDevMode);
+  const devModeActive = import.meta.env.DEV && isDevMode;
+  const showHeader = !isWelcome && (!isOnboardingStep || devModeActive);
 
   const userMetadata = session?.user?.user_metadata as
     | { avatar_url?: string; picture?: string; full_name?: string; name?: string }
@@ -164,16 +166,16 @@ export const AppShell: React.FC<{
       {/* Top Frosted Header (hidden during onboarding unless ?dev=1 is active) */}
       {showHeader && (
         <header
-          className={`sticky top-0 z-30 border-b border-white/8 bg-[#0A0C10]/88 backdrop-blur-xl pt-safe transition-transform duration-200 ease-out will-change-transform focus-within:translate-y-0 ${
+          className={`sticky top-0 z-30 border-b border-white/8 bg-[#0A0C10]/88 backdrop-blur-xl pt-[calc(env(safe-area-inset-top,0px)+4px)] transition-transform duration-200 ease-out will-change-transform focus-within:translate-y-0 ${
             isHeaderHidden ? '-translate-y-full' : 'translate-y-0'
           }`}
         >
-          <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-safe py-2 sm:gap-3 sm:py-2.5">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-safe py-1.5 sm:gap-3 sm:py-2">
             <div className="flex min-w-0 items-center gap-2">
               <button
                 type="button"
                 onClick={() => navigateTo('05_home')}
-                className="flex min-h-[44px] min-w-0 items-center gap-2.5 text-left"
+                className="flex min-h-[38px] min-w-0 items-center gap-2 text-left"
               >
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#0A0C10] ring-1 ring-white/10">
                   <SomatraLogo variant="icon" size={24} />
@@ -182,7 +184,7 @@ export const AppShell: React.FC<{
                   <span className="text-xs font-extrabold uppercase tracking-[0.24em] text-white sm:text-sm">
                     SOMATRA
                   </span>
-                  {isDevMode && (
+                  {devModeActive && (
                     <span className="ml-2.5 hidden rounded-md bg-white/8 px-1.5 py-0.5 font-mono-telemetry text-[10px] font-semibold text-slate-400 md:inline">
                       {screenMeta.number}/24 · {screenMeta.title}
                     </span>
@@ -197,7 +199,7 @@ export const AppShell: React.FC<{
                 <TactileButton
                   type="button"
                   onClick={() => setCustomServerSheetOpen(true)}
-                  className={`hidden min-h-[44px] items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold sm:inline-flex ${
+                  className={`hidden min-h-[38px] items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold sm:inline-flex ${
                     isSelfHosted
                       ? 'bg-[#00F5A0]/15 text-[#00F5A0] ring-1 ring-[#00F5A0]/35'
                       : 'bg-white/6 text-slate-300 ring-1 ring-white/10 hover:text-white'
@@ -213,8 +215,8 @@ export const AppShell: React.FC<{
                 <TactileButton
                   type="button"
                   onClick={() => navigateTo('20_settings_pro')}
-                  aria-label={`Open settings for ${accountDisplayName}`}
-                  className={`inline-flex min-h-[40px] max-w-[152px] items-center gap-2 rounded-full py-1 pl-1.5 pr-3 text-xs font-bold text-slate-100 transition sm:max-w-[200px] ${
+                  aria-label={`Open settings for ${accountDisplayName} (${isPro ? 'Pro' : 'Free'})`}
+                  className={`inline-flex min-h-[36px] max-w-[164px] items-center gap-2 rounded-full py-1 pl-1 pr-3 transition sm:max-w-[210px] ${
                     currentScreen === '20_settings_pro'
                       ? 'bg-white/14 ring-1 ring-[#EF233C]/50'
                       : 'bg-white/8 ring-1 ring-white/12 hover:bg-white/14'
@@ -225,20 +227,31 @@ export const AppShell: React.FC<{
                       src={accountAvatarUrl}
                       alt=""
                       onError={() => setAvatarLoadError(true)}
-                      className="h-6 w-6 shrink-0 rounded-full object-cover ring-1 ring-white/15"
+                      className="h-7 w-7 shrink-0 rounded-full object-cover ring-1 ring-white/15"
                     />
                   ) : (
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#EF233C] text-[10px] font-extrabold text-white shadow-sm shadow-[#EF233C]/30">
+                    <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#EF233C] text-center text-[10px] font-extrabold leading-none tracking-tight text-white shadow-sm shadow-[#EF233C]/30 select-none">
                       {accountInitials}
                     </span>
                   )}
-                  <span className="truncate">{accountDisplayName}</span>
+                  <span className="flex min-w-0 flex-col items-start text-left">
+                    <span className="max-w-full truncate text-xs font-medium leading-tight text-slate-100">
+                      {accountDisplayName}
+                    </span>
+                    <span
+                      className={`mt-0.5 text-[9px] font-semibold uppercase tracking-wider leading-none ${
+                        isPro ? 'text-[#FF5A6E]' : 'text-slate-400'
+                      }`}
+                    >
+                      {isPro ? 'PRO' : 'FREE'}
+                    </span>
+                  </span>
                 </TactileButton>
               ) : (
                 <TactileButton
                   type="button"
                   onClick={() => navigateTo('01_welcome')}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-extrabold text-[#0A0C10] shadow-sm transition hover:bg-slate-200"
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-xs font-extrabold text-[#0A0C10] shadow-sm transition hover:bg-slate-200"
                 >
                   <LogIn className="h-3.5 w-3.5 shrink-0" />
                   <span>Sign in</span>
@@ -246,11 +259,11 @@ export const AppShell: React.FC<{
               )}
 
               {/* 24-Screen Instant Flow Navigator Dock Button (Developer Mode only) */}
-              {isDevMode && (
+              {devModeActive && (
                 <TactileButton
                   type="button"
                   onClick={() => setFlowSwitcherOpen(true)}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-violet-500/20 px-3 py-1.5 text-[11px] font-extrabold text-violet-200 ring-1 ring-violet-400/35 hover:bg-violet-500/30"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-violet-500/20 px-3 py-1 text-[11px] font-extrabold text-violet-200 ring-1 ring-violet-400/35 hover:bg-violet-500/30"
                 >
                   <Layers className="h-3.5 w-3.5 shrink-0 text-violet-300" />
                   <span className="hidden xs:inline sm:inline">24 Screens</span>
@@ -267,12 +280,12 @@ export const AppShell: React.FC<{
         ref={mainRef}
         className={
           isWelcome
-            ? 'mx-auto flex min-h-dvh max-w-6xl flex-col justify-center px-safe py-4 pt-safe pb-safe'
+            ? 'mx-auto flex min-h-dvh max-w-6xl flex-col justify-center px-safe pt-[calc(env(safe-area-inset-top,0px)+8px)] pb-[calc(env(safe-area-inset-bottom,0px)+12px)]'
             : isOnboardingStep
               ? `mx-auto min-h-dvh max-w-6xl bg-[#0A0C10] px-safe ${
-                  showHeader ? 'pt-4 sm:pt-5' : 'pt-safe'
+                  showHeader ? 'pt-2.5 sm:pt-3.5' : 'pt-[calc(env(safe-area-inset-top,0px)+6px)]'
                 }`
-              : `mx-auto max-w-6xl px-safe pt-4 sm:pt-5 ${
+              : `mx-auto max-w-6xl px-safe pt-2.5 sm:pt-3.5 ${
                   hasMiniPlayer ? 'main-safe-bottom-mini' : 'main-safe-bottom'
                 }`
         }
@@ -280,14 +293,22 @@ export const AppShell: React.FC<{
         {children}
       </main>
 
-      {/* Floating Glassmorphic Icon-Only Bottom Dock */}
+      {/* Subtle Frosted Scrim Behind & Below Bottom Nav Bar */}
+      {!isOnboarding && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed bottom-0 left-0 right-0 z-20 somatra-nav-bottom-blur"
+        />
+      )}
+
+      {/* Sleek Frosted Glass Floating Bottom Dock */}
       {!isOnboarding && (
         <nav
           aria-label="Primary navigation"
-          className="fixed bottom-0 left-0 right-0 z-30 pb-safe"
+          className="fixed bottom-0 left-0 right-0 z-30 pb-[calc(env(safe-area-inset-bottom,0px)+4px)] md:pb-[calc(env(safe-area-inset-bottom,0px)+8px)]"
         >
-          <div className="mx-auto mb-2.5 max-w-lg px-3 md:mb-3 md:max-w-xl">
-            <div className="grid grid-cols-5 items-center rounded-2xl somatra-glass-strong px-2 py-1.5 shadow-2xl">
+          <div className="mx-auto max-w-lg px-3 md:max-w-xl">
+            <div className="grid h-14 grid-cols-5 items-center rounded-2xl somatra-nav-glass px-2 py-1">
               {BOTTOM_TABS.map((tab) => {
                 const Icon = tab.icon;
                 const active = activePrimaryTab === tab.id;
@@ -300,16 +321,16 @@ export const AppShell: React.FC<{
                       onClick={() => selectPrimaryTab(tab.id)}
                       aria-label="Track"
                       aria-current={active ? 'page' : undefined}
-                      className="group relative flex h-[52px] min-w-[44px] items-center justify-center rounded-xl transition"
+                      className="group relative flex h-11 min-w-[44px] items-center justify-center rounded-xl transition"
                     >
                       <span
-                        className={`relative z-10 flex h-11 w-11 items-center justify-center rounded-2xl bg-[#EF233C] text-white shadow-[0_0_20px_rgba(239,35,60,0.4)] transition-transform group-active:scale-95 ${
+                        className={`relative z-10 flex h-10 w-10 items-center justify-center rounded-[14px] bg-[#EF233C] text-white shadow-[0_0_18px_rgba(239,35,60,0.42)] transition-transform group-active:scale-95 ${
                           active
-                            ? 'scale-105 ring-2 ring-[#EF233C]/45 shadow-[0_0_24px_rgba(239,35,60,0.55)]'
+                            ? 'scale-105 ring-2 ring-[#EF233C]/45 shadow-[0_0_22px_rgba(239,35,60,0.55)]'
                             : 'group-hover:scale-105'
                         }`}
                       >
-                        <Icon className="h-[26px] w-[26px] shrink-0 stroke-[2.25]" />
+                        <Icon className="h-[22px] w-[22px] shrink-0 stroke-[2.25]" />
                       </span>
                     </button>
                   );
@@ -322,16 +343,16 @@ export const AppShell: React.FC<{
                     onClick={() => selectPrimaryTab(tab.id)}
                     aria-label={tab.label}
                     aria-current={active ? 'page' : undefined}
-                    className={`relative flex h-[52px] min-w-[44px] items-center justify-center rounded-xl transition-colors ${
-                      active ? 'text-white' : 'text-slate-500 hover:text-slate-300'
+                    className={`relative flex h-11 min-w-[44px] items-center justify-center rounded-xl transition-colors ${
+                      active ? 'text-white' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    <Icon className="relative z-10 h-6 w-6 shrink-0" />
+                    <Icon className="relative z-10 h-[22px] w-[22px] shrink-0" />
                     {active && (
                       <motion.span
                         layoutId="bottom-tab-indicator"
                         transition={SOMATRA_SPRING}
-                        className="absolute bottom-1.5 h-1 w-1 rounded-full bg-white"
+                        className="absolute bottom-1 h-1 w-1 rounded-full bg-white"
                       />
                     )}
                   </button>
@@ -342,46 +363,48 @@ export const AppShell: React.FC<{
         </nav>
       )}
 
-      {/* 24-Screen Architecture Quick-Jump Sheet */}
-      <GlassBottomSheet
-        open={flowSwitcherOpen}
-        onClose={() => setFlowSwitcherOpen(false)}
-        title="Somatra 24-Screen Architecture"
-        subtitle="Jump directly to any of the 24 screens across all 6 flows (including overlays & sheets)"
-        maxWidthClass="max-w-2xl"
-      >
-        <div className="grid gap-2 sm:grid-cols-2">
-          {SCREEN_ORDER.map((id) => {
-            const meta = SCREEN_METADATA[id];
-            const isCurrent = currentScreen === id;
-            return (
-              <TactileButton
-                key={id}
-                type="button"
-                onClick={() => {
-                  setFlowSwitcherOpen(false);
-                  navigateTo(id);
-                }}
-                className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-left transition ${
-                  isCurrent
-                    ? 'border-[#EF233C] bg-[#EF233C]/15 text-white'
-                    : 'border-white/8 bg-white/[0.03] text-slate-300 hover:border-white/20 hover:text-white'
-                }`}
-              >
-                <div className="min-w-0">
-                  <span className="block text-[10px] font-semibold text-slate-400">
-                    {meta.flow}
-                  </span>
-                  <span className="truncate text-xs font-bold">
-                    {meta.number}. {meta.title}
-                  </span>
-                </div>
-                {isCurrent && <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#EF233C]" />}
-              </TactileButton>
-            );
-          })}
-        </div>
-      </GlassBottomSheet>
+      {/* 24-Screen Architecture Quick-Jump Sheet (DEV only) */}
+      {import.meta.env.DEV && (
+        <GlassBottomSheet
+          open={devModeActive && flowSwitcherOpen}
+          onClose={() => setFlowSwitcherOpen(false)}
+          title="Somatra 24-Screen Architecture"
+          subtitle="Jump directly to any of the 24 screens across all 6 flows (including overlays & sheets)"
+          maxWidthClass="max-w-2xl"
+        >
+          <div className="grid gap-2 sm:grid-cols-2">
+            {SCREEN_ORDER.map((id) => {
+              const meta = SCREEN_METADATA[id];
+              const isCurrent = currentScreen === id;
+              return (
+                <TactileButton
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setFlowSwitcherOpen(false);
+                    navigateTo(id);
+                  }}
+                  className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-left transition ${
+                    isCurrent
+                      ? 'border-[#EF233C] bg-[#EF233C]/15 text-white'
+                      : 'border-white/8 bg-white/[0.03] text-slate-300 hover:border-white/20 hover:text-white'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <span className="block text-[10px] font-semibold text-slate-400">
+                      {meta.flow}
+                    </span>
+                    <span className="truncate text-xs font-bold">
+                      {meta.number}. {meta.title}
+                    </span>
+                  </div>
+                  {isCurrent && <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#EF233C]" />}
+                </TactileButton>
+              );
+            })}
+          </div>
+        </GlassBottomSheet>
+      )}
     </div>
   );
 };

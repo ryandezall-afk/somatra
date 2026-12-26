@@ -233,7 +233,9 @@ export const Screen13Calendar: React.FC = () => {
                   <p className="text-[10px] text-slate-400">Duration</p>
                 </div>
                 <div>
-                  <p className="font-bold text-amber-300">{log.caloriesBurned} kcal</p>
+                  <p className="font-bold text-amber-300">
+                    {log.caloriesBurned !== null ? `${log.caloriesBurned} kcal` : 'Pending watch sync'}
+                  </p>
                   <p className="text-[10px] text-slate-400">Burn</p>
                 </div>
                 <div>
@@ -265,7 +267,8 @@ export const Screen13Calendar: React.FC = () => {
                     >
                       <span className="min-w-0 truncate font-semibold text-white">{log.workoutTitle}</span>
                       <span className="shrink-0 font-mono-telemetry text-[#00F5A0]">
-                        {log.caloriesBurned} kcal · {toLocalDateKey(log.completedAt)}
+                        {log.caloriesBurned !== null ? `${log.caloriesBurned} kcal` : 'Pending sync'} ·{' '}
+                {toLocalDateKey(log.completedAt)}
                       </span>
                     </div>
                   ))}
@@ -305,7 +308,7 @@ export const Screen14Performance: React.FC = () => {
           .filter((l) => l.category === 'Meditation')
           .reduce((acc, l) => acc + l.durationSec, 0) / 60
       );
-      const kcal = dayLogs.reduce((acc, l) => acc + l.caloriesBurned, 0);
+      const kcal = dayLogs.reduce((acc, l) => acc + (l.caloriesBurned ?? 0), 0);
       const hrLogs = dayLogs.filter((l) => l.avgHr !== null);
       const avgHr =
         hrLogs.length > 0
@@ -757,8 +760,8 @@ export const Screen16Records: React.FC = () => {
   const { streakDays, workoutLogs, hasTelemetry, hasSensor, vitalsTelemetry } = useSomatra();
 
   const peakCalories =
-    workoutLogs.length > 0 ? Math.max(...workoutLogs.map((l) => l.caloriesBurned)) : 0;
-  const totalCalories = workoutLogs.reduce((acc, l) => acc + l.caloriesBurned, 0);
+    workoutLogs.length > 0 ? Math.max(...workoutLogs.map((l) => l.caloriesBurned ?? 0)) : 0;
+  const totalCalories = workoutLogs.reduce((acc, l) => acc + (l.caloriesBurned ?? 0), 0);
   const calorieGoalPct = Math.min(100, Math.round((totalCalories / 10000) * 100));
   const hasRealVo2 =
     hasTelemetry && hasSensor('vo2Max') && vitalsTelemetry !== null && vitalsTelemetry.vo2Max > 0;

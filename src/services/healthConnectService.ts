@@ -11,6 +11,7 @@ import { getEcosystemClient, getSession } from '../lib/ecosystem';
 import type {
   DailyWellnessSnapshot,
   HealthVitalsSnapshot,
+  HrZoneDistribution,
   SleepSessionTelemetry,
   SleepStageSegment,
   SleepStageType,
@@ -18,6 +19,7 @@ import type {
   WorkoutCategory,
   WorkoutLogEntry,
 } from '../types/somatra';
+import { computeHrZoneDistribution } from './workoutMetrics';
 import {
   fetchDailyWellnessFromSupabase,
   getLocalDailyWellness,
@@ -37,8 +39,23 @@ export const HEALTH_CONNECT_READ_TYPES: HealthDataType[] = [
   'respiratoryRate',
   'steps',
   'workouts',
+  'calories',
   'totalCalories',
 ];
+
+export const WORKOUT_SYNC_BUFFER_MS = 2 * 60 * 1000; // ±2 minute buffer around workout window
+
+export interface WorkoutWindowSyncResult {
+  available: boolean;
+  foundData: boolean;
+  avgHr: number | null;
+  maxHr: number | null;
+  hrZones: HrZoneDistribution | null;
+  caloriesBurned: number | null;
+  hrSampleCount: number;
+  calorieSampleCount: number;
+  error?: string;
+}
 
 const LAST_SYNC_STORAGE_KEY = 'somatra_health_connect_last_sync_v1';
 const SYNCED_WORKOUT_IDS_STORAGE_KEY = 'somatra_health_connect_workout_ids_v1';
@@ -66,6 +83,8 @@ export interface HealthConnectSyncResult {
   latestVitals: HealthVitalsSnapshot | null;
   todayWellness: DailyWellnessSnapshot | null;
   newWorkouts: WorkoutLogEntry[];
+  hrSamples?: HealthSample[];
+  activeCalorieSamples?: HealthSample[];
   counts: {
     sleepNights: number;
     wellnessDays: number;
@@ -73,6 +92,162 @@ export interface HealthConnectSyncResult {
     skippedWorkouts: number;
   };
   error?: string;
+}
+
+/**
+ * Computes the Health Connect query window `[startedAt - 2m, endedAt + 2m]`
+ * around a completed workout session.
+ */
+export function buildWorkoutHealthConnectWindow(
+  startedAtIso: string,
+  endedAtIso: string,
+  bufferMs: number = WORKOUT_SYNC_BUFFER_MS
+): { startDate: string; endDate: string; startMs: number; endMs: number } | null {
+  const rawStart = Date.parse(startedAtIso);
+  const rawEnd = Date.parse(endedAtIso);
+  if (Number.isNaN(rawStart) || Number.isNaN(rawEnd)) return null;
+  const startMs = Math.min(rawStart, rawEnd) - Math.max(0, bufferMs);
+  const endMs = Math.max(rawStart, rawEnd) + Math.max(0, bufferMs);
+  return {
+    startDate: new Date(startMs).toISOString(),
+    endDate: new Date(endMs).toISOString(),
+    startMs,
+    endMs,
+  };
+}
+
+/**
+ * Computes real workout telemetry (`avgHr`, `maxHr`, `hrZones`, `caloriesBurned`)
+ * strictly from Health Connect `HeartRate` and `ActiveCaloriesBurned` samples
+ * falling within the requested window. Returns `null` for any missing metric
+ * instead of guessing.
+ */
+export function computeWorkoutWindowTelemetry(
+  hrSamples: HealthSample[],
+  activeCalorieSamples: HealthSample[],
+  window?: { startMs: number; endMs: number }
+): {
+  foundData: boolean;
+  avgHr: number | null;
+  maxHr: number | null;
+  hrZones: HrZoneDistribution | null;
+  caloriesBurned: number | null;
+  hrSampleCount: number;
+  calorieSampleCount: number;
+} {
+  const inWindow = (s: HealthSample): boolean => {
+    if (!window) return true;
+    const sStart = Date.parse(s.startDate);
+    const sEnd = Date.parse(s.endDate || s.startDate);
+    if (Number.isNaN(sStart)) return false;
+    const effectiveEnd = Number.isNaN(sEnd) ? sStart : sEnd;
+    return effectiveEnd >= window.startMs && sStart <= window.endMs;
+  };
+
+  const validHr = hrSamples
+    .filter((s) => inWindow(s) && Number.isFinite(s.value) && s.value > 25 && s.value < 230)
+    .map((s) => Math.round(s.value));
+
+  const validCals = activeCalorieSamples
+    .filter((s) => inWindow(s) && Number.isFinite(s.value) && s.value > 0)
+    .map((s) => s.value);
+
+  const avgHr =
+    validHr.length > 0
+      ? Math.round(validHr.reduce((sum, v) => sum + v, 0) / validHr.length)
+      : null;
+  const maxHr = validHr.length > 0 ? Math.max(...validHr) : null;
+  const hrZones = validHr.length > 0 ? computeHrZoneDistribution(validHr) : null;
+  const caloriesBurned =
+    validCals.length > 0
+      ? Math.max(1, Math.round(validCals.reduce((sum, v) => sum + v, 0)))
+      : null;
+
+  return {
+    foundData: avgHr !== null || caloriesBurned !== null,
+    avgHr,
+    maxHr,
+    hrZones,
+    caloriesBurned,
+    hrSampleCount: validHr.length,
+    calorieSampleCount: validCals.length,
+  };
+}
+
+/**
+ * Queries Android Health Connect for real `HeartRate` and `ActiveCaloriesBurned`
+ * records between `startedAt` and `endedAt` (with a ±2 minute buffer).
+ */
+export async function syncWorkoutTelemetryFromHealthConnect(params: {
+  startedAt: string;
+  endedAt: string;
+  requestPermissionsIfNeeded?: boolean;
+}): Promise<WorkoutWindowSyncResult> {
+  const empty: WorkoutWindowSyncResult = {
+    available: false,
+    foundData: false,
+    avgHr: null,
+    maxHr: null,
+    hrZones: null,
+    caloriesBurned: null,
+    hrSampleCount: 0,
+    calorieSampleCount: 0,
+  };
+
+  const window = buildWorkoutHealthConnectWindow(params.startedAt, params.endedAt);
+  if (!window) {
+    return { ...empty, error: 'Invalid workout timestamps.' };
+  }
+
+  const availability = await checkHealthConnectAvailability();
+  if (!availability.available) {
+    return { ...empty, available: false, error: availability.reason };
+  }
+
+  try {
+    const { plugin: Health } = await getHealthPlugin();
+    const authStatus = await Health.checkAuthorization({
+      read: ['heartRate', 'calories'],
+    });
+    let authorized = authStatus.readAuthorized ?? [];
+
+    if (authorized.length === 0 && params.requestPermissionsIfNeeded) {
+      const req = await requestHealthConnectPermissions();
+      authorized = req.readAuthorized;
+      if (!req.granted) {
+        return {
+          ...empty,
+          available: true,
+          error: req.reason ?? 'Health Connect permissions were not granted.',
+        };
+      }
+    }
+
+    if (authorized.length === 0) {
+      return {
+        ...empty,
+        available: true,
+        error: 'Grant Health Connect permissions to check watch workout data.',
+      };
+    }
+
+    const [hrSamples, activeCalorieSamples] = await Promise.all([
+      safeReadSamples('heartRate', window.startDate, window.endDate, 1000),
+      safeReadSamples('calories', window.startDate, window.endDate, 500),
+    ]);
+
+    const computed = computeWorkoutWindowTelemetry(hrSamples, activeCalorieSamples, window);
+    return {
+      available: true,
+      ...computed,
+    };
+  } catch (err) {
+    return {
+      ...empty,
+      available: true,
+      error: err instanceof Error ? err.message : 'Unable to query Health Connect workout window.',
+    };
+  }
 }
 
 export function isNativeHealthPlatform(): boolean {
@@ -84,12 +259,26 @@ export function isNativeHealthPlatform(): boolean {
 }
 
 let cachedHealthPlugin: HealthPlugin | null = null;
+let healthPluginLoader: () => Promise<{ Health: HealthPlugin }> = () =>
+  import('@capgo/capacitor-health');
 
-async function getHealthPlugin(): Promise<HealthPlugin> {
-  if (cachedHealthPlugin) return cachedHealthPlugin;
-  const mod = await import('@capgo/capacitor-health');
+export function _setHealthPluginLoaderForTests(
+  loader: (() => Promise<{ Health: HealthPlugin }>) | null
+): void {
+  cachedHealthPlugin = null;
+  healthPluginLoader = loader ?? (() => import('@capgo/capacitor-health'));
+}
+
+/**
+ * Loads the Capacitor Health plugin wrapped in a plain object so JavaScript's
+ * Promise resolution never accesses `.then` on Capacitor's native Proxy
+ * (which otherwise throws `"Health.then()" is not implemented on android`).
+ */
+export async function getHealthPlugin(): Promise<{ plugin: HealthPlugin }> {
+  if (cachedHealthPlugin) return { plugin: cachedHealthPlugin };
+  const mod = await healthPluginLoader();
   cachedHealthPlugin = mod.Health;
-  return cachedHealthPlugin;
+  return { plugin: cachedHealthPlugin };
 }
 
 export function getLastHealthConnectSyncIso(): string | null {
@@ -146,7 +335,7 @@ export async function checkHealthConnectAvailability(): Promise<HealthConnectAva
   }
 
   try {
-    const Health = await getHealthPlugin();
+    const { plugin: Health } = await getHealthPlugin();
     const res = await Health.isAvailable();
     const platform =
       res.platform ?? (Capacitor.getPlatform() === 'ios' ? 'ios' : 'android');
@@ -181,7 +370,7 @@ export async function requestHealthConnectPermissions(): Promise<HealthConnectPe
   }
 
   try {
-    const Health = await getHealthPlugin();
+    const { plugin: Health } = await getHealthPlugin();
     const status = await Health.requestAuthorization({
       read: HEALTH_CONNECT_READ_TYPES,
     });
@@ -211,7 +400,7 @@ export async function requestHealthConnectPermissions(): Promise<HealthConnectPe
 export async function openNativeHealthConnectSettings(): Promise<boolean> {
   if (!isNativeHealthPlatform()) return false;
   try {
-    const Health = await getHealthPlugin();
+    const { plugin: Health } = await getHealthPlugin();
     await Health.openHealthConnectSettings();
     return true;
   } catch {
@@ -488,7 +677,7 @@ async function safeReadSamples(
   limit = 500
 ): Promise<HealthSample[]> {
   try {
-    const Health = await getHealthPlugin();
+    const { plugin: Health } = await getHealthPlugin();
     const res = await Health.readSamples({
       dataType,
       startDate,
@@ -509,7 +698,7 @@ async function safeQueryDailySteps(
 ): Promise<Map<string, number>> {
   const stepsByDate = new Map<string, number>();
   try {
-    const Health = await getHealthPlugin();
+    const { plugin: Health } = await getHealthPlugin();
     const agg = await Health.queryAggregated({
       dataType: 'steps',
       startDate,
@@ -611,7 +800,7 @@ export async function syncHealthConnectData(options: {
   }
 
   try {
-    const Health = await getHealthPlugin();
+    const { plugin: Health } = await getHealthPlugin();
     const authStatus = await Health.checkAuthorization({
       read: HEALTH_CONNECT_READ_TYPES,
     });
@@ -642,6 +831,7 @@ export async function syncHealthConnectData(options: {
       hrvSamples,
       spo2Samples,
       respSamples,
+      activeCalorieSamples,
       stepsByDate,
       workoutsRes,
     ] = await Promise.all([
@@ -650,6 +840,7 @@ export async function syncHealthConnectData(options: {
       safeReadSamples('heartRateVariability', startIso, endIso, 400),
       safeReadSamples('oxygenSaturation', startIso, endIso, 400),
       safeReadSamples('respiratoryRate', startIso, endIso, 400),
+      safeReadSamples('calories', startIso, endIso, 800),
       safeQueryDailySteps(startIso, endIso),
       Health.queryWorkouts({
         startDate: startIso,
@@ -836,10 +1027,10 @@ export async function syncHealthConnectData(options: {
 
       const avgHr = workoutHr.length > 0 ? Math.round(averageOf(workoutHr)) : null;
       const maxHr = workoutHr.length > 0 ? Math.round(Math.max(...workoutHr)) : null;
-      const caloriesBurned = Math.max(
-        0,
-        Math.round(workout.totalEnergyBurned ?? (durationSec / 60) * 6.5)
-      );
+      const caloriesBurned =
+        typeof workout.totalEnergyBurned === 'number' && workout.totalEnergyBurned > 0
+          ? Math.round(workout.totalEnergyBurned)
+          : null;
 
       const entry: WorkoutLogEntry = {
         id: `hc-${dedupKey}`,
@@ -849,6 +1040,7 @@ export async function syncHealthConnectData(options: {
         sourceType: 'freestyle',
         activityType: workout.workoutType,
         startedAt: workout.startDate,
+        endedAt: workout.endDate || workout.startDate,
         durationSec,
         caloriesBurned,
         avgHr,
@@ -882,6 +1074,8 @@ export async function syncHealthConnectData(options: {
       latestVitals,
       todayWellness,
       newWorkouts,
+      hrSamples,
+      activeCalorieSamples,
       counts: {
         sleepNights: sortedSleepDates.length,
         wellnessDays,

@@ -68,6 +68,8 @@ export type FitnessGoalId =
 export type WearableCategory = 'watches' | 'rings_bands' | 'sensors';
 
 export type WearableProviderId =
+  | 'health_connect'
+  | 'ble_hr'
   | 'apple_watch'
   | 'garmin'
   | 'samsung_galaxy'
@@ -224,8 +226,9 @@ export interface WorkoutLogEntry {
   videos?: WorkoutLogVideoItem[];
   activityType?: string;
   startedAt?: string; // ISO date-time
+  endedAt?: string; // ISO date-time
   durationSec: number;
-  caloriesBurned: number;
+  caloriesBurned: number | null;
   avgHr: number | null;
   maxHr: number | null;
   hrZones: HrZoneDistribution | null;

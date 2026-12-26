@@ -542,7 +542,7 @@ export function buildDailyBriefPayload(
     logs7d.reduce((acc, log) => acc + Math.max(0, log.durationSec), 0) / 60
   );
   const weeklyCalories7d = Math.round(
-    logs7d.reduce((acc, log) => acc + Math.max(0, log.caloriesBurned), 0)
+    logs7d.reduce((acc, log) => acc + Math.max(0, log.caloriesBurned ?? 0), 0)
   );
   const hrZones7d = aggregateWeightedHrZones(logs7d);
 
