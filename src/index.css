@@ -246,12 +246,13 @@
   }
 }
 
-/* Universal Full-Bleed YouTube Player Lock (Inline 16:9 + Fullscreen/Landscape) */
+/* Universal Full-Bleed YouTube Player Lock (Inline 16:9 + Fullscreen/Landscape)
+ * Uses pure flexbox centering (ZERO CSS transform) so iOS WKWebView hardware AVPlayerLayer
+ * inside cross-origin YouTube iframes never desyncs horizontally on landscape rotation.
+ */
 .somatra-video-stage-16x9 {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+  position: relative;
+  flex: none;
   margin: 0;
   padding: 0;
   overflow: hidden;

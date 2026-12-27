@@ -607,7 +607,7 @@ export const Screen09ActivePlayer: React.FC = () => {
       }
       className={
         isFullscreen
-          ? 'z-[60] overflow-hidden bg-black'
+          ? 'z-[60] flex items-center justify-center overflow-hidden bg-black'
           : 'relative w-full overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl'
       }
     >

@@ -13,7 +13,7 @@ import { loadYouTubeIframeApi, type YTPlayerInstance } from './youtubeIframeApi'
 export const DEFAULT_IOS_YOUTUBE_EMBED_PROXY_URL =
   'https://ryandezall-afk.github.io/somatra-site/youtube-embed.html';
 
-export const IOS_YOUTUBE_EMBED_REV = '3';
+export const IOS_YOUTUBE_EMBED_REV = '4';
 
 /**
  * Resolves the HTTPS static embed proxy URL for native iOS WKWebView (avoids YouTube
