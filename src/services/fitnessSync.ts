@@ -24,9 +24,16 @@ import {
   deriveUploadsPlaylistId,
   fetchCreatorUploadsFromYouTube,
   filterValidWorkoutVideos,
+  getLocalDateKey,
   STARTER_YOUTUBE_CATALOG,
 } from './youtubeCatalog';
 import { computeEstimatedSleepScore } from './sleepAnalytics';
+import {
+  enumerateDateKeys,
+  parseLocalDateKey,
+  type MetricHistoryId,
+  type MetricHistoryPoint,
+} from '../components/health/metricHistoryUtils';
 
 export const CREATOR_CACHE_TTL_DAYS = 20;
 export const CREATOR_CACHE_TTL_MS = CREATOR_CACHE_TTL_DAYS * 24 * 60 * 60 * 1000;
@@ -1715,4 +1722,413 @@ export async function fetchPlatformCuratedSessionsFromSupabase(
   }
 
   return hydrated;
+}
+
+// ============================================================================
+// LIFETIME METRIC HISTORY — ON-DEMAND DATE-RANGE QUERIES & MEMORY CACHE
+// ============================================================================
+
+export interface MetricHistoryLocalFallback {
+  vitalsTelemetry?: HealthVitalsSnapshot | null;
+  dailyWellness?: DailyWellnessSnapshot | null;
+  wearableSleepSessions?: Record<string, SleepSessionTelemetry>;
+  manualSleepLogs?: Record<string, ManualSleepLog>;
+  workoutLogs?: WorkoutLogEntry[];
+  isDemoMode?: boolean;
+}
+
+interface RawMetricBucket {
+  value: number;
+  secondaryLabel?: string;
+}
+
+const metricHistoryRemoteCache = new Map<string, Map<string, RawMetricBucket>>();
+
+export function clearMetricHistoryCache(): void {
+  metricHistoryRemoteCache.clear();
+}
+
+function toWorkoutLocalDateKey(isoStr: string): string {
+  const parsed = new Date(isoStr);
+  return Number.isNaN(parsed.getTime()) ? isoStr.slice(0, 10) : getLocalDateKey(parsed);
+}
+
+function extractVitalsMetricFromRow(
+  metricId: MetricHistoryId,
+  row: Record<string, unknown>
+): number | null {
+  const toNum = (v: unknown): number | null => {
+    if (v === null || v === undefined) return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  switch (metricId) {
+    case 'hrv': {
+      const n = toNum(row.hrv_ms);
+      return n !== null && n > 0 ? Math.round(n) : null;
+    }
+    case 'restingHr': {
+      const n = toNum(row.resting_hr);
+      return n !== null && n > 0 ? Math.round(n) : null;
+    }
+    case 'spo2': {
+      const n = toNum(row.spo2_pct);
+      return n !== null && n > 0 ? Number(n.toFixed(1)) : null;
+    }
+    case 'respiratoryRate': {
+      const n = toNum(row.respiratory_rate);
+      return n !== null && n > 0 ? Number(n.toFixed(1)) : null;
+    }
+    case 'vo2Max': {
+      const n = toNum(row.vo2_max);
+      return n !== null && n > 0 ? Number(n.toFixed(1)) : null;
+    }
+    case 'wristTemp': {
+      const n = toNum(row.wrist_temp_delta_c);
+      return n !== null ? Number(n.toFixed(2)) : null;
+    }
+    default:
+      return null;
+  }
+}
+
+function applyLocalFallbackToMap(
+  metricId: MetricHistoryId,
+  dateKeySet: Set<string>,
+  buckets: Map<string, RawMetricBucket>,
+  local?: MetricHistoryLocalFallback
+): void {
+  if (!local) return;
+
+  // 1. Vitals snapshot (latest/today in-memory state + 7-day HRV trend)
+  if (
+    local.vitalsTelemetry &&
+    (metricId === 'hrv' ||
+      metricId === 'restingHr' ||
+      metricId === 'spo2' ||
+      metricId === 'respiratoryRate' ||
+      metricId === 'vo2Max' ||
+      metricId === 'wristTemp')
+  ) {
+    const v = local.vitalsTelemetry;
+    const recDate = v.recordedDate || getLocalDateKey();
+    if (dateKeySet.has(recDate) && !buckets.has(recDate)) {
+      let val: number | null = null;
+      if (metricId === 'hrv' && v.hrvMs > 0) val = Math.round(v.hrvMs);
+      else if (metricId === 'restingHr' && v.restingHr > 0) val = Math.round(v.restingHr);
+      else if (metricId === 'spo2' && v.spo2Pct > 0) val = Number(v.spo2Pct.toFixed(1));
+      else if (metricId === 'respiratoryRate' && v.respiratoryRate > 0)
+        val = Number(v.respiratoryRate.toFixed(1));
+      else if (metricId === 'vo2Max' && v.vo2Max > 0) val = Number(v.vo2Max.toFixed(1));
+      else if (metricId === 'wristTemp' && (v.wristTempDeltaC !== 0 || local.isDemoMode))
+        val = Number(v.wristTempDeltaC.toFixed(2));
+      if (val !== null) {
+        buckets.set(recDate, { value: val });
+      }
+    }
+
+    // Also fill recent 7-day HRV trend points if not already present from Supabase
+    if (metricId === 'hrv' && Array.isArray(v.hrvTrend7d) && v.hrvTrend7d.length > 0) {
+      const anchor = parseLocalDateKey(recDate);
+      const len = v.hrvTrend7d.length;
+      for (let i = 0; i < len; i++) {
+        const d = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() - (len - 1 - i));
+        const key = getLocalDateKey(d);
+        const hrvVal = v.hrvTrend7d[i];
+        if (dateKeySet.has(key) && !buckets.has(key) && Number.isFinite(hrvVal) && hrvVal > 0) {
+          buckets.set(key, { value: Math.round(hrvVal) });
+        }
+      }
+    }
+  }
+
+  // 2. Daily wellness (today's live hydration / steps / mindful minutes always reflect latest edits)
+  if (
+    local.dailyWellness &&
+    (metricId === 'steps' || metricId === 'hydration' || metricId === 'mindfulMinutes')
+  ) {
+    const w = local.dailyWellness;
+    const key = w.wellnessDate || getLocalDateKey();
+    if (dateKeySet.has(key)) {
+      const localVal =
+        metricId === 'steps'
+          ? w.steps
+          : metricId === 'hydration'
+            ? w.hydrationMl
+            : w.mindfulMinutes;
+      const existing = buckets.get(key);
+      if (localVal > 0 && (!existing || localVal >= existing.value)) {
+        buckets.set(key, { value: Math.round(localVal) });
+      }
+    }
+  }
+
+  // 3. Sleep sessions (wearable + manual)
+  if (metricId === 'sleepScore' || metricId === 'sleepDuration') {
+    if (local.wearableSleepSessions) {
+      for (const [dateKey, session] of Object.entries(local.wearableSleepSessions)) {
+        if (!dateKeySet.has(dateKey)) continue;
+        if (metricId === 'sleepScore' && session.sleepScore > 0) {
+          buckets.set(dateKey, {
+            value: Math.round(session.sleepScore),
+            secondaryLabel: session.bedtimeLabel !== '—' ? `${session.bedtimeLabel} → ${session.wakeTimeLabel}` : undefined,
+          });
+        } else if (metricId === 'sleepDuration' && session.totalDurationMin > 0) {
+          buckets.set(dateKey, {
+            value: Math.round(session.totalDurationMin),
+            secondaryLabel: session.bedtimeLabel !== '—' ? `${session.bedtimeLabel} → ${session.wakeTimeLabel}` : undefined,
+          });
+        }
+      }
+    }
+    if (local.manualSleepLogs) {
+      for (const [dateKey, log] of Object.entries(local.manualSleepLogs)) {
+        if (!dateKeySet.has(dateKey) || buckets.has(dateKey)) continue;
+        if (metricId === 'sleepDuration' && log.totalDurationMin > 0) {
+          buckets.set(dateKey, { value: Math.round(log.totalDurationMin), secondaryLabel: 'Manual log' });
+        } else if (metricId === 'sleepScore' && log.totalDurationMin > 0) {
+          const est = computeEstimatedSleepScore(log.totalDurationMin, log.subjectiveRating);
+          buckets.set(dateKey, { value: est, secondaryLabel: 'Estimated (Manual)' });
+        }
+      }
+    }
+  }
+
+  // 4. Workouts (active calories & workout minutes)
+  if (
+    local.workoutLogs &&
+    local.workoutLogs.length > 0 &&
+    (metricId === 'activeCalories' || metricId === 'workoutMinutes')
+  ) {
+    const localTotals = new Map<string, { value: number; count: number }>();
+    for (const log of local.workoutLogs) {
+      const key = toWorkoutLocalDateKey(log.completedAt);
+      if (!dateKeySet.has(key)) continue;
+      const addVal =
+        metricId === 'activeCalories'
+          ? Math.max(0, log.caloriesBurned ?? 0)
+          : Math.max(0, Math.round(log.durationSec / 60));
+      if (addVal <= 0) continue;
+      const prev = localTotals.get(key) ?? { value: 0, count: 0 };
+      localTotals.set(key, { value: prev.value + addVal, count: prev.count + 1 });
+    }
+    for (const [key, agg] of localTotals.entries()) {
+      const existing = buckets.get(key);
+      if (!existing || agg.value > existing.value) {
+        buckets.set(key, {
+          value: agg.value,
+          secondaryLabel: `${agg.count} ${agg.count === 1 ? 'workout' : 'workouts'}`,
+        });
+      }
+    }
+  }
+}
+
+/**
+ * Queries only the requested `[startDateIso, endDateIso]` window from Supabase for
+ * the current user, caches fetched remote windows in memory, merges cleanly with
+ * local/in-memory state (for offline & demo mode), and returns normalized daily points
+ * covering every calendar day in `[startDateIso, endDateIso]`.
+ */
+export async function fetchMetricHistoryRange(
+  metricId: MetricHistoryId,
+  startDateIso: string,
+  endDateIso: string,
+  localFallback?: MetricHistoryLocalFallback
+): Promise<MetricHistoryPoint[]> {
+  const dateKeys = enumerateDateKeys(startDateIso, endDateIso);
+  if (dateKeys.length === 0) return [];
+  const dateKeySet = new Set(dateKeys);
+
+  const buckets = new Map<string, RawMetricBucket>();
+
+  if (!localFallback?.isDemoMode) {
+    const supabase = getEcosystemClient();
+    const session = supabase ? await getSession() : null;
+    const userId = session?.user?.id ?? null;
+
+    if (supabase && userId) {
+      const cacheKey = `${userId}:${metricId}:${startDateIso}:${endDateIso}`;
+      const cached = metricHistoryRemoteCache.get(cacheKey);
+
+      if (cached) {
+        for (const [k, v] of cached.entries()) {
+          buckets.set(k, v);
+        }
+      } else {
+        const fetched = new Map<string, RawMetricBucket>();
+
+        try {
+          if (
+            metricId === 'hrv' ||
+            metricId === 'restingHr' ||
+            metricId === 'spo2' ||
+            metricId === 'respiratoryRate' ||
+            metricId === 'vo2Max' ||
+            metricId === 'wristTemp'
+          ) {
+            const { data, error } = await supabase
+              .from('fitness_health_vitals')
+              .select(
+                'recorded_date, hrv_ms, resting_hr, spo2_pct, respiratory_rate, vo2_max, wrist_temp_delta_c, updated_at'
+              )
+              .eq('user_id', userId)
+              .gte('recorded_date', startDateIso)
+              .lte('recorded_date', endDateIso)
+              .order('recorded_date', { ascending: true })
+              .order('updated_at', { ascending: false });
+
+            if (!error && Array.isArray(data)) {
+              for (const row of data) {
+                const dateKey = String(row.recorded_date);
+                if (!dateKeySet.has(dateKey) || fetched.has(dateKey)) continue;
+                const val = extractVitalsMetricFromRow(
+                  metricId,
+                  row as Record<string, unknown>
+                );
+                if (val !== null) {
+                  fetched.set(dateKey, { value: val });
+                }
+              }
+            }
+          } else if (
+            metricId === 'steps' ||
+            metricId === 'hydration' ||
+            metricId === 'mindfulMinutes'
+          ) {
+            const { data, error } = await supabase
+              .from('fitness_daily_wellness')
+              .select('wellness_date, steps, hydration_ml, mindful_minutes')
+              .eq('user_id', userId)
+              .gte('wellness_date', startDateIso)
+              .lte('wellness_date', endDateIso)
+              .order('wellness_date', { ascending: true });
+
+            if (!error && Array.isArray(data)) {
+              for (const row of data) {
+                const dateKey = String(row.wellness_date);
+                if (!dateKeySet.has(dateKey)) continue;
+                const rawVal =
+                  metricId === 'steps'
+                    ? Number(row.steps)
+                    : metricId === 'hydration'
+                      ? Number(row.hydration_ml)
+                      : Number(row.mindful_minutes);
+                if (Number.isFinite(rawVal) && rawVal > 0) {
+                  fetched.set(dateKey, { value: Math.round(rawVal) });
+                }
+              }
+            }
+          } else if (metricId === 'sleepScore' || metricId === 'sleepDuration') {
+            const { data, error } = await supabase
+              .from('fitness_sleep_sessions')
+              .select(
+                'session_date, sleep_score, total_duration_min, is_manual, subjective_rating, bedtime_label, wake_time_label'
+              )
+              .eq('user_id', userId)
+              .gte('session_date', startDateIso)
+              .lte('session_date', endDateIso)
+              .order('session_date', { ascending: true });
+
+            if (!error && Array.isArray(data)) {
+              // Prefer wearable rows over manual rows when both exist on a date
+              const sorted = [...data].sort((a, b) => Number(Boolean(a.is_manual)) - Number(Boolean(b.is_manual)));
+              for (const row of sorted) {
+                const dateKey = String(row.session_date);
+                if (!dateKeySet.has(dateKey) || fetched.has(dateKey)) continue;
+                const durationMin = Number(row.total_duration_min) || 0;
+                const rawScore = Number(row.sleep_score) || 0;
+                const bed = row.bedtime_label ? String(row.bedtime_label) : '';
+                const wake = row.wake_time_label ? String(row.wake_time_label) : '';
+                const rangeLabel = bed && wake && bed !== '—' ? `${bed} → ${wake}` : row.is_manual ? 'Manual log' : undefined;
+
+                if (metricId === 'sleepDuration' && durationMin > 0) {
+                  fetched.set(dateKey, { value: Math.round(durationMin), secondaryLabel: rangeLabel });
+                } else if (metricId === 'sleepScore') {
+                  const clampedRating = Math.max(
+                    1,
+                    Math.min(
+                      5,
+                      Math.round(
+                        row.subjective_rating != null ? Number(row.subjective_rating) : 3
+                      )
+                    )
+                  ) as 1 | 2 | 3 | 4 | 5;
+                  const score =
+                    rawScore > 0
+                      ? Math.round(rawScore)
+                      : durationMin > 0
+                        ? computeEstimatedSleepScore(durationMin, clampedRating)
+                        : 0;
+                  if (score > 0) {
+                    fetched.set(dateKey, { value: score, secondaryLabel: rangeLabel });
+                  }
+                }
+              }
+            }
+          } else if (metricId === 'activeCalories' || metricId === 'workoutMinutes') {
+            // Pad UTC query bounds by +/- 1 day so local timezone midnight boundaries never drop logs
+            const startDt = parseLocalDateKey(startDateIso);
+            const endDt = parseLocalDateKey(endDateIso);
+            const paddedStart = new Date(
+              startDt.getFullYear(),
+              startDt.getMonth(),
+              startDt.getDate() - 1
+            ).toISOString();
+            const paddedEnd = new Date(
+              endDt.getFullYear(),
+              endDt.getMonth(),
+              endDt.getDate() + 2
+            ).toISOString();
+
+            const { data, error } = await supabase
+              .from('fitness_workout_logs')
+              .select('completed_at, duration_sec, calories_burned')
+              .eq('user_id', userId)
+              .gte('completed_at', paddedStart)
+              .lte('completed_at', paddedEnd)
+              .order('completed_at', { ascending: true });
+
+            if (!error && Array.isArray(data)) {
+              const aggByDay = new Map<string, { value: number; count: number }>();
+              for (const row of data) {
+                const dateKey = toWorkoutLocalDateKey(String(row.completed_at));
+                if (!dateKeySet.has(dateKey)) continue;
+                const addVal =
+                  metricId === 'activeCalories'
+                    ? Math.max(0, Number(row.calories_burned) || 0)
+                    : Math.max(0, Math.round((Number(row.duration_sec) || 0) / 60));
+                if (addVal <= 0) continue;
+                const prev = aggByDay.get(dateKey) ?? { value: 0, count: 0 };
+                aggByDay.set(dateKey, { value: prev.value + addVal, count: prev.count + 1 });
+              }
+              for (const [dateKey, agg] of aggByDay.entries()) {
+                fetched.set(dateKey, {
+                  value: Math.round(agg.value),
+                  secondaryLabel: `${agg.count} ${agg.count === 1 ? 'workout' : 'workouts'}`,
+                });
+              }
+            }
+          }
+
+          metricHistoryRemoteCache.set(cacheKey, fetched);
+          for (const [k, v] of fetched.entries()) {
+            buckets.set(k, v);
+          }
+        } catch (err) {
+          console.error(`[SomatraSync] Failed to fetch lifetime metric history (${metricId}):`, err);
+        }
+      }
+    }
+  }
+
+  // Merge in-memory/local state (offline, demo mode, or fresh same-day updates)
+  applyLocalFallbackToMap(metricId, dateKeySet, buckets, localFallback);
+
+  return dateKeys.map((dateKey) => {
+    const found = buckets.get(dateKey);
+    return found
+      ? { dateKey, value: found.value, secondaryLabel: found.secondaryLabel }
+      : { dateKey, value: null };
+  });
 }

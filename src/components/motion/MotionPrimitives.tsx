@@ -621,6 +621,7 @@ export const SensorCapabilityCard: React.FC<{
   compatibleDevicesHint?: string;
   proLocked?: boolean;
   onUnlockPro?: () => void;
+  onClick?: () => void;
   className?: string;
   children: React.ReactNode;
 }> = ({
@@ -629,16 +630,35 @@ export const SensorCapabilityCard: React.FC<{
   compatibleDevicesHint = 'Apple Watch, Oura Ring, or Fitbit Sense',
   proLocked = false,
   onUnlockPro,
+  onClick,
   className = '',
   children,
 }) => {
   const isLocked = !unlocked || proLocked;
+  const isInteractive = !isLocked && typeof onClick === 'function';
 
   return (
     <motion.div
       layout
       transition={SOMATRA_SPRING}
-      className={`relative overflow-hidden rounded-2xl somatra-card ${className}`}
+      role={isInteractive ? 'button' : undefined}
+      tabIndex={isInteractive ? 0 : undefined}
+      onClick={isInteractive ? onClick : undefined}
+      onKeyDown={
+        isInteractive
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onClick?.();
+              }
+            }
+          : undefined
+      }
+      className={`relative overflow-hidden rounded-2xl somatra-card ${
+        isInteractive
+          ? 'cursor-pointer transition hover:border-white/20 active:scale-[0.99]'
+          : ''
+      } ${className}`}
     >
       <div
         className={`transition-all duration-300 ${

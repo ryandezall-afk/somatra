@@ -48,6 +48,8 @@ import { WearableCapabilitySwitcher } from '../components/shared/WearableCapabil
 import { WorkoutBreakdownSheet } from '../components/shared/WorkoutBreakdownSheet';
 import { LogSleepSheet } from '../components/shared/LogSleepSheet';
 import { SomatraCalendar } from '../components/shared/SomatraCalendar';
+import { MetricHistoryView } from '../components/health/MetricHistoryView';
+import type { MetricHistoryId } from '../components/health/metricHistoryUtils';
 import {
   computeCircadianConsistency,
   computeEstimatedSleepScore,
@@ -401,7 +403,8 @@ function formatSelectedDateHeading(dateKey: string, todayKey: string): string {
 const HealthSleepSection: React.FC<{
   logSheetOpen: boolean;
   setLogSheetOpen: React.Dispatch<React.SetStateAction<boolean>>;
-}> = ({ logSheetOpen, setLogSheetOpen }) => {
+  onInspectMetric: (metricId: MetricHistoryId) => void;
+}> = ({ logSheetOpen, setLogSheetOpen, onInspectMetric }) => {
   const {
     sleepTelemetry,
     wearableSleepSessions,
@@ -643,17 +646,24 @@ const HealthSleepSection: React.FC<{
 
         {/* Dual Hero Rings: Night's Sleep Score + 7-Day Sleep Debt */}
         <div className="mt-4 grid grid-cols-2 items-start gap-3">
-          <div className="flex flex-col items-center text-center">
+          <button
+            type="button"
+            onClick={() => onInspectMetric('sleepScore')}
+            className="group flex flex-col items-center rounded-2xl p-1 text-center transition hover:bg-white/[0.03] active:scale-[0.98]"
+          >
             <HeroSleepScoreRing
               score={selectedNight ? selectedNight.score : null}
               isEstimated={Boolean(selectedNight?.isEstimated)}
             />
-            <p className="mt-2.5 font-mono-telemetry text-[11px] font-semibold text-slate-300">
-              {selectedNight
-                ? `${selectedNight.bedtimeLabel} → ${selectedNight.wakeTimeLabel}`
-                : 'No sleep logged'}
+            <p className="mt-2.5 inline-flex items-center gap-1 font-mono-telemetry text-[11px] font-semibold text-slate-300 group-hover:text-white">
+              <span>
+                {selectedNight
+                  ? `${selectedNight.bedtimeLabel} → ${selectedNight.wakeTimeLabel}`
+                  : 'No sleep logged'}
+              </span>
+              <ChevronRight className="h-3 w-3 text-slate-500 transition group-hover:translate-x-0.5 group-hover:text-white" />
             </p>
-          </div>
+          </button>
 
           <div className="flex flex-col items-center text-center">
             <HeroSleepDebtRing sleepDebt={sleepDebt} />
@@ -681,14 +691,19 @@ const HealthSleepSection: React.FC<{
 
         {/* 3 Nightly Summary Stats */}
         <div className="mt-5 grid grid-cols-3 gap-2.5 border-t border-white/8 pt-4">
-          <div className="rounded-xl bg-[#0A0C10]/80 p-3 text-center">
-            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-              Time Asleep
+          <button
+            type="button"
+            onClick={() => onInspectMetric('sleepDuration')}
+            className="group rounded-xl border border-transparent bg-[#0A0C10]/80 p-3 text-center transition hover:border-white/15 active:scale-[0.98]"
+          >
+            <p className="inline-flex items-center justify-center gap-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-500 group-hover:text-slate-300">
+              <span>Time Asleep</span>
+              <ChevronRight className="h-3 w-3 text-slate-600 group-hover:text-white" />
             </p>
             <p className="mt-1 font-mono-telemetry text-sm font-extrabold text-white sm:text-base">
               {selectedNight ? formatMinutesToHm(selectedNight.totalDurationMin) : '—'}
             </p>
-          </div>
+          </button>
           <div className="rounded-xl bg-[#0A0C10]/80 p-3 text-center">
             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
               Efficiency
@@ -844,10 +859,17 @@ const HealthSleepSection: React.FC<{
 
       {/* 4. Overnight Biometrics Grid (grid-cols-2 gap-3 — Always Clean '—' Until Wearable Synced) */}
       <div className="grid grid-cols-2 gap-3">
-        <div className="flex flex-col justify-between rounded-2xl border border-white/10 bg-[#11141B] p-4">
-          <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => onInspectMetric('restingHr')}
+          className="group flex flex-col justify-between rounded-2xl border border-white/10 bg-[#11141B] p-4 text-left transition hover:border-white/20 active:scale-[0.99]"
+        >
+          <div className="flex w-full items-center justify-between gap-2">
             <span className="text-[11px] font-bold text-slate-400">Overnight HR</span>
-            <HeartPulse className="h-4 w-4 text-[#EF233C]" />
+            <span className="inline-flex items-center gap-1">
+              <HeartPulse className="h-4 w-4 text-[#EF233C]" />
+              <ChevronRight className="h-3.5 w-3.5 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-white" />
+            </span>
           </div>
           <p className="my-2 font-mono-telemetry text-xl font-extrabold text-white sm:text-2xl">
             {overnightAvgHr !== null ? (
@@ -862,12 +884,19 @@ const HealthSleepSection: React.FC<{
           <p className="text-[11px] text-slate-500">
             {overnightLowHr !== null ? `Lowest ${overnightLowHr} bpm · Optical HR` : 'Optical HR'}
           </p>
-        </div>
+        </button>
 
-        <div className="flex flex-col justify-between rounded-2xl border border-white/10 bg-[#11141B] p-4">
-          <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => onInspectMetric('hrv')}
+          className="group flex flex-col justify-between rounded-2xl border border-white/10 bg-[#11141B] p-4 text-left transition hover:border-white/20 active:scale-[0.99]"
+        >
+          <div className="flex w-full items-center justify-between gap-2">
             <span className="text-[11px] font-bold text-slate-400">Overnight HRV</span>
-            <Activity className="h-4 w-4 text-white" />
+            <span className="inline-flex items-center gap-1">
+              <Activity className="h-4 w-4 text-white" />
+              <ChevronRight className="h-3.5 w-3.5 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-white" />
+            </span>
           </div>
           <p className="my-2 font-mono-telemetry text-xl font-extrabold text-white sm:text-2xl">
             {overnightHrv !== null ? (
@@ -880,12 +909,19 @@ const HealthSleepSection: React.FC<{
             )}
           </p>
           <p className="text-[11px] text-slate-500">Optical HRV</p>
-        </div>
+        </button>
 
-        <div className="flex flex-col justify-between rounded-2xl border border-white/10 bg-[#11141B] p-4">
-          <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => onInspectMetric('spo2')}
+          className="group flex flex-col justify-between rounded-2xl border border-white/10 bg-[#11141B] p-4 text-left transition hover:border-white/20 active:scale-[0.99]"
+        >
+          <div className="flex w-full items-center justify-between gap-2">
             <span className="text-[11px] font-bold text-slate-400">Blood Oxygen (SpO2)</span>
-            <Wind className="h-4 w-4 text-sky-400" />
+            <span className="inline-flex items-center gap-1">
+              <Wind className="h-4 w-4 text-sky-400" />
+              <ChevronRight className="h-3.5 w-3.5 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-white" />
+            </span>
           </div>
           <p className="my-2 font-mono-telemetry text-xl font-extrabold text-white sm:text-2xl">
             {overnightSpo2 !== null ? (
@@ -895,12 +931,19 @@ const HealthSleepSection: React.FC<{
             )}
           </p>
           <p className="text-[11px] text-slate-500">Pulse Oximeter</p>
-        </div>
+        </button>
 
-        <div className="flex flex-col justify-between rounded-2xl border border-white/10 bg-[#11141B] p-4">
-          <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => onInspectMetric('respiratoryRate')}
+          className="group flex flex-col justify-between rounded-2xl border border-white/10 bg-[#11141B] p-4 text-left transition hover:border-white/20 active:scale-[0.99]"
+        >
+          <div className="flex w-full items-center justify-between gap-2">
             <span className="text-[11px] font-bold text-slate-400">Respiratory Rate</span>
-            <Wind className="h-4 w-4 text-slate-300" />
+            <span className="inline-flex items-center gap-1">
+              <Wind className="h-4 w-4 text-slate-300" />
+              <ChevronRight className="h-3.5 w-3.5 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-white" />
+            </span>
           </div>
           <p className="my-2 font-mono-telemetry text-xl font-extrabold text-white sm:text-2xl">
             {overnightRespRate !== null ? (
@@ -913,7 +956,7 @@ const HealthSleepSection: React.FC<{
             )}
           </p>
           <p className="text-[11px] text-slate-500">Optical Resp</p>
-        </div>
+        </button>
       </div>
 
       {/* 4. Sleep Calendar (Week / Month) & Circadian Consistency */}
@@ -1124,7 +1167,9 @@ const HealthSleepSection: React.FC<{
 /* ──────────────────────────────────────────────────────────────────────────
  * SEGMENT 2: VITALS (7 Biomarkers + Daily Wellness Trackers)
  * ────────────────────────────────────────────────────────────────────────── */
-const HealthVitalsSection: React.FC = () => {
+const HealthVitalsSection: React.FC<{
+  onInspectMetric: (metricId: MetricHistoryId) => void;
+}> = ({ onInspectMetric }) => {
   const {
     vitalsTelemetry,
     dailyWellness,
@@ -1223,11 +1268,15 @@ const HealthVitalsSection: React.FC = () => {
             unlocked={hasSensor('hrv') || (!isDemoMode && vitalsTelemetry.hrvMs > 0)}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.hrv.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.hrv.compatibleDevices}
+            onClick={() => onInspectMetric('hrv')}
             className="p-4"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-400">Heart Rate Variability</span>
-              <HeartPulse className="h-4 w-4 text-[#EF233C]" />
+              <span className="inline-flex items-center gap-1">
+                <HeartPulse className="h-4 w-4 text-[#EF233C]" />
+                <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
+              </span>
             </div>
             <p className="mt-1.5 text-2xl font-extrabold text-white">
               <AnimatedNumber value={vitalsTelemetry.hrvMs} suffix=" ms" />
@@ -1249,11 +1298,15 @@ const HealthVitalsSection: React.FC = () => {
             unlocked={hasSensor('spo2') || (!isDemoMode && vitalsTelemetry.spo2Pct > 0)}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.spo2.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.spo2.compatibleDevices}
+            onClick={() => onInspectMetric('spo2')}
             className="p-4"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-400">Blood Oxygen (SpO2)</span>
-              <Wind className="h-4 w-4 text-sky-400" />
+              <span className="inline-flex items-center gap-1">
+                <Wind className="h-4 w-4 text-sky-400" />
+                <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
+              </span>
             </div>
             <p className="mt-1.5 text-2xl font-extrabold text-white">
               <AnimatedNumber value={vitalsTelemetry.spo2Pct} decimals={1} suffix="%" />
@@ -1266,11 +1319,15 @@ const HealthVitalsSection: React.FC = () => {
             unlocked={hasSensor('wristTemp') || (!isDemoMode && vitalsTelemetry.wristTempDeltaC !== 0)}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.wristTemp.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.wristTemp.compatibleDevices}
+            onClick={() => onInspectMetric('wristTemp')}
             className="p-4"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-400">Wrist Temp Delta</span>
-              <Thermometer className="h-4 w-4 text-indigo-400" />
+              <span className="inline-flex items-center gap-1">
+                <Thermometer className="h-4 w-4 text-indigo-400" />
+                <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
+              </span>
             </div>
             <p className="mt-1.5 font-mono-telemetry text-2xl font-extrabold text-white">
               {vitalsTelemetry.wristTempDeltaC >= 0 ? '+' : ''}
@@ -1284,11 +1341,15 @@ const HealthVitalsSection: React.FC = () => {
             unlocked={hasSensor('vo2Max') || (!isDemoMode && vitalsTelemetry.vo2Max > 0)}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.vo2Max.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.vo2Max.compatibleDevices}
+            onClick={() => onInspectMetric('vo2Max')}
             className="p-4"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-400">VO2 Max</span>
-              <Activity className="h-4 w-4 text-[#EF233C]" />
+              <span className="inline-flex items-center gap-1">
+                <Activity className="h-4 w-4 text-[#EF233C]" />
+                <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
+              </span>
             </div>
             <p className="mt-1.5 text-2xl font-extrabold text-white">
               <AnimatedNumber value={vitalsTelemetry.vo2Max} decimals={1} />{' '}
@@ -1302,11 +1363,15 @@ const HealthVitalsSection: React.FC = () => {
             unlocked={hasSensor('respiratoryRate') || (!isDemoMode && vitalsTelemetry.respiratoryRate > 0)}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.respiratoryRate.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.respiratoryRate.compatibleDevices}
+            onClick={() => onInspectMetric('respiratoryRate')}
             className="p-4"
           >
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-400">Respiratory Rate</span>
-              <Wind className="h-4 w-4 text-slate-300" />
+              <span className="inline-flex items-center gap-1">
+                <Wind className="h-4 w-4 text-slate-300" />
+                <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
+              </span>
             </div>
             <p className="mt-1.5 text-2xl font-extrabold text-white">
               <AnimatedNumber value={vitalsTelemetry.respiratoryRate} decimals={1} />{' '}
@@ -1332,11 +1397,12 @@ const HealthVitalsSection: React.FC = () => {
             <p className="mt-1 text-[11px] text-amber-300">Low sympathetic arousal</p>
           </SensorCapabilityCard>
 
-          {/* 7. ECG / AFib */}
+          {/* 7. ECG / AFib & Resting HR */}
           <SensorCapabilityCard
             unlocked={hasSensor('ecgAfib') || (!isDemoMode && vitalsTelemetry.restingHr > 0)}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.ecgAfib.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.ecgAfib.compatibleDevices}
+            onClick={() => onInspectMetric('restingHr')}
             className="p-4 sm:col-span-2 xl:col-span-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1351,9 +1417,12 @@ const HealthVitalsSection: React.FC = () => {
                   Resting HR: {vitalsTelemetry.restingHr} BPM
                 </p>
               </div>
-              <span className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white ring-1 ring-white/15">
-                Sinus Verified
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white ring-1 ring-white/15">
+                  Sinus Verified
+                </span>
+                <ChevronRight className="h-4 w-4 text-slate-500" />
+              </div>
             </div>
           </SensorCapabilityCard>
         </div>
@@ -1367,10 +1436,15 @@ const HealthVitalsSection: React.FC = () => {
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {/* Steps */}
             <div className="space-y-3.5 rounded-2xl border border-white/10 bg-[#11141B] p-4 sm:p-5">
-              <div className="flex items-start justify-between">
+              <button
+                type="button"
+                onClick={() => onInspectMetric('steps')}
+                className="group flex w-full items-start justify-between text-left"
+              >
                 <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-slate-400 group-hover:text-white">
                     Daily Steps
+                    <ChevronRight className="h-3.5 w-3.5 text-slate-500 transition group-hover:translate-x-0.5 group-hover:text-white" />
                   </span>
                   <p className="mt-1 text-2xl font-extrabold text-white">
                     <AnimatedNumber value={dailyWellness.steps} />
@@ -1382,7 +1456,7 @@ const HealthVitalsSection: React.FC = () => {
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#EF233C]/15 text-[#EF233C]">
                   <Footprints className="h-5 w-5" />
                 </div>
-              </div>
+              </button>
 
               <div className="h-2.5 overflow-hidden rounded-full bg-white/8">
                 <motion.div
@@ -1430,10 +1504,15 @@ const HealthVitalsSection: React.FC = () => {
             {/* Hydration */}
             <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-[#11141B] p-4 sm:p-5">
               <div className="relative z-10 flex h-full flex-col justify-between space-y-4">
-                <div className="flex items-start justify-between">
+                <button
+                  type="button"
+                  onClick={() => onInspectMetric('hydration')}
+                  className="group flex w-full items-start justify-between text-left"
+                >
                   <div>
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-sky-400">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-sky-400">
                       Hydration
+                      <ChevronRight className="h-3.5 w-3.5 text-sky-400/70 transition group-hover:translate-x-0.5 group-hover:text-white" />
                     </span>
                     <p className="mt-1 text-2xl font-extrabold text-white">
                       <AnimatedNumber value={dailyWellness.hydrationMl} suffix=" ml" />
@@ -1445,7 +1524,7 @@ const HealthVitalsSection: React.FC = () => {
                   <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/20 text-sky-400">
                     <Droplets className="h-5 w-5" />
                   </div>
-                </div>
+                </button>
 
                 <div className="flex items-center gap-2">
                   <TactileButton
@@ -1488,10 +1567,15 @@ const HealthVitalsSection: React.FC = () => {
           {/* Mindful Minutes + Body Weight */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="flex flex-col justify-between rounded-2xl border border-white/10 bg-[#11141B] p-4">
-              <div>
+              <button
+                type="button"
+                onClick={() => onInspectMetric('mindfulMinutes')}
+                className="group w-full text-left"
+              >
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-400">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-indigo-400">
                     Mindful Minutes
+                    <ChevronRight className="h-3.5 w-3.5 text-indigo-400/70 transition group-hover:translate-x-0.5 group-hover:text-white" />
                   </span>
                   <Brain className="h-4 w-4 text-indigo-400" />
                 </div>
@@ -1507,7 +1591,7 @@ const HealthVitalsSection: React.FC = () => {
                     className="h-full rounded-full bg-indigo-500"
                   />
                 </div>
-              </div>
+              </button>
               <TactileButton
                 type="button"
                 onClick={() => addMindfulMinutes(5)}
@@ -1561,7 +1645,9 @@ const HealthVitalsSection: React.FC = () => {
 /* ──────────────────────────────────────────────────────────────────────────
  * SEGMENT 3: TRAINING (Migrated Analytics: Trends, HR Zones, Strain, History)
  * ────────────────────────────────────────────────────────────────────────── */
-const HealthTrainingSection: React.FC = () => {
+const HealthTrainingSection: React.FC<{
+  onInspectMetric: (metricId: MetricHistoryId) => void;
+}> = ({ onInspectMetric }) => {
   const {
     workoutLogs,
     dailyWellness,
@@ -1657,20 +1743,34 @@ const HealthTrainingSection: React.FC = () => {
     <div className="w-full max-w-full space-y-4 overflow-x-hidden">
       {/* Weekly KPI Strip */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <div className="rounded-2xl border border-white/10 bg-[#11141B] p-4">
-          <TrendingUp className="h-4 w-4 text-[#EF233C]" />
+        <button
+          type="button"
+          onClick={() => onInspectMetric('workoutMinutes')}
+          className="group rounded-2xl border border-white/10 bg-[#11141B] p-4 text-left transition hover:border-white/20 active:scale-[0.99]"
+        >
+          <div className="flex items-center justify-between">
+            <TrendingUp className="h-4 w-4 text-[#EF233C]" />
+            <ChevronRight className="h-3.5 w-3.5 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-white" />
+          </div>
           <p className="mt-1.5 text-lg font-extrabold text-white sm:text-xl">
             <AnimatedNumber value={totalMin} suffix=" min" />
           </p>
           <p className="text-[11px] text-slate-400">Weekly Active Min</p>
-        </div>
-        <div className="rounded-2xl border border-white/10 bg-[#11141B] p-4">
-          <Flame className="h-4 w-4 text-amber-400" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onInspectMetric('activeCalories')}
+          className="group rounded-2xl border border-white/10 bg-[#11141B] p-4 text-left transition hover:border-white/20 active:scale-[0.99]"
+        >
+          <div className="flex items-center justify-between">
+            <Flame className="h-4 w-4 text-amber-400" />
+            <ChevronRight className="h-3.5 w-3.5 text-slate-600 transition group-hover:translate-x-0.5 group-hover:text-white" />
+          </div>
           <p className="mt-1.5 text-lg font-extrabold text-white sm:text-xl">
             <AnimatedNumber value={totalKcal} suffix=" kcal" />
           </p>
           <p className="text-[11px] text-slate-400">Weekly Active Burn</p>
-        </div>
+        </button>
         <div className="rounded-2xl border border-white/10 bg-[#11141B] p-4">
           <HeartPulse className="h-4 w-4 text-[#EF233C]" />
           <p className="mt-1.5 text-lg font-extrabold text-white sm:text-xl">
@@ -1983,6 +2083,7 @@ export const UnifiedHealthScreen: React.FC = () => {
     syncHealthConnect,
   } = useSomatra();
   const [sleepLogSheetOpen, setSleepLogSheetOpen] = useState(false);
+  const [activeHistoryMetric, setActiveHistoryMetric] = useState<MetricHistoryId | null>(null);
   const healthCopy = getNativeHealthPlatformCopy();
 
   const lastSyncedLabel = useMemo(() => {
@@ -2117,10 +2218,21 @@ export const UnifiedHealthScreen: React.FC = () => {
         <HealthSleepSection
           logSheetOpen={sleepLogSheetOpen}
           setLogSheetOpen={setSleepLogSheetOpen}
+          onInspectMetric={setActiveHistoryMetric}
         />
       )}
-      {healthSubTab === 'vitals' && <HealthVitalsSection />}
-      {healthSubTab === 'training' && <HealthTrainingSection />}
+      {healthSubTab === 'vitals' && (
+        <HealthVitalsSection onInspectMetric={setActiveHistoryMetric} />
+      )}
+      {healthSubTab === 'training' && (
+        <HealthTrainingSection onInspectMetric={setActiveHistoryMetric} />
+      )}
+
+      {/* Reusable Lifetime Metric History Drill-Down */}
+      <MetricHistoryView
+        metricId={activeHistoryMetric}
+        onClose={() => setActiveHistoryMetric(null)}
+      />
     </div>
   );
 };
