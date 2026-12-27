@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -196,6 +197,7 @@ export const Screen09ActivePlayer: React.FC = () => {
   const [localFallbackFullscreen, setLocalFallbackFullscreen] = useState<boolean>(false);
   const [isTvMode, setIsTvMode] = useState<boolean>(false);
   const [justSwitchedVideo, setJustSwitchedVideo] = useState<boolean>(false);
+  const [hasPlaybackBegun, setHasPlaybackBegun] = useState<boolean>(false);
 
   const session = activeWorkout ?? {
     video: selectedVideo,
@@ -363,9 +365,11 @@ export const Screen09ActivePlayer: React.FC = () => {
     (playerState: number) => {
       // YT.PlayerState.PLAYING === 1
       if (playerState === 1) {
+        setHasPlaybackBegun(true);
         scheduleAutoHide(PLAY_AUTO_HIDE_MS);
       } else if (playerState === 2) {
         // YT.PlayerState.PAUSED === 2
+        setHasPlaybackBegun(true);
         clearFadeTimer();
         setControlsVisible(true);
       }
@@ -403,6 +407,17 @@ export const Screen09ActivePlayer: React.FC = () => {
     setPlayerCurrentTime(0);
     setPlayerDuration(session.video.durationSec);
   }, [session.video.youtubeVideoId, session.video.durationSec]);
+
+  // Track when playback has started so the pause veil covers YouTube's pause clutter once paused
+  useEffect(() => {
+    setHasPlaybackBegun(session.elapsedSec > 0 || session.isPlaying);
+  }, [session.startedAtMs]);
+
+  useEffect(() => {
+    if (session.elapsedSec > 0 || playerCurrentTime > 0 || session.isPlaying) {
+      setHasPlaybackBegun(true);
+    }
+  }, [session.elapsedSec, playerCurrentTime, session.isPlaying]);
 
   const zoneInfo = session.liveZone ? ZONE_META[session.liveZone] : null;
   const effortMeta = EFFORT_LEVEL_META[session.effortLevel];
@@ -470,9 +485,10 @@ export const Screen09ActivePlayer: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isFullscreen, exitImmersiveFullscreen]);
 
-  // Lock background page scroll while in immersive fullscreen
+  // Lock background page scroll & sync viewport vars while in immersive fullscreen
   useEffect(() => {
     if (!isFullscreen) return;
+    scheduleAppViewportSync();
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
@@ -570,140 +586,116 @@ export const Screen09ActivePlayer: React.FC = () => {
       ? Math.min(100, Math.max(0, (effectiveVideoCurrentTime / effectiveVideoDuration) * 100))
       : 0;
 
-  return (
-    <div className="mx-auto max-w-6xl space-y-4">
-      {/* Top Inline Action Bar (hidden when fullscreen) */}
-      {!isFullscreen && (
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 w-full sm:flex-1">
-            <span className="block text-[11px] font-bold uppercase tracking-widest text-[#00F5A0]">
-              Active Workout {session.queue.length > 1 ? `· Video ${session.queueIndex + 1}/${session.queue.length}` : ''}
-            </span>
-            <h1 className="truncate text-lg font-extrabold text-white sm:text-xl">
-              {session.video.title}
-            </h1>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <TactileButton
-              type="button"
-              onClick={() => {
-                if (!isPro) {
-                  openProPaywall('Live BLE Heart Rate & Zones');
-                  return;
-                }
-                if (bleHrState.status === 'connected') {
-                  void disconnectBleHrSensor();
-                } else {
-                  void connectBleHrSensor();
-                }
-              }}
-              className={`inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-2xl px-3.5 py-2 text-xs font-extrabold transition ${
-                bleHrState.status === 'connected'
-                  ? 'bg-[#EF233C]/18 text-white ring-1 ring-[#EF233C]/45 hover:bg-[#EF233C]/28'
-                  : 'bg-white/8 text-slate-200 ring-1 ring-white/12 hover:bg-white/14'
-              }`}
-            >
-              {bleHrState.status === 'connected' ? (
-                <>
-                  <Heart className="h-3.5 w-3.5 animate-pulse text-[#EF233C]" fill="#EF233C" />
-                  <span className="font-mono-telemetry tabular-nums">
-                    {bleHrState.liveBpm !== null ? `${bleHrState.liveBpm} BPM` : 'HR Live'}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Bluetooth className="h-3.5 w-3.5 text-[#EF233C]" />
-                  <span>
-                    {bleHrState.status === 'scanning' || bleHrState.status === 'connecting'
-                      ? 'Pairing HR…'
-                      : 'Connect HR Sensor'}
-                  </span>
-                </>
-              )}
-            </TactileButton>
-            <TactileButton
-              type="button"
-              onClick={toggleTvMode}
-              className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-2xl bg-[#00D9F5]/15 px-3.5 py-2 text-xs font-extrabold text-[#00D9F5] ring-1 ring-[#00D9F5]/35 hover:bg-[#00D9F5]/25"
-            >
-              <Tv className="h-4 w-4 shrink-0" />
-              <span>TV / Fullscreen</span>
-            </TactileButton>
-            <TactileButton
-              type="button"
-              onClick={handleMinimizeWorkout}
-              aria-label="Minimize to Mini-Player"
-              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-2xl bg-white/8 px-3 py-2 text-xs font-bold text-slate-200 ring-1 ring-white/12 hover:bg-white/14"
-            >
-              <PictureInPicture2 className="h-4 w-4" />
-            </TactileButton>
-          </div>
-        </div>
+  const showPauseVeil = !session.isPlaying && !session.isPauseOverlayOpen && hasPlaybackBegun;
+
+  const playerSurface = (
+    <div
+      ref={playerWrapperRef}
+      onMouseMove={revealControls}
+      style={
+        isFullscreen
+          ? {
+              position: 'fixed',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              padding: 0,
+              margin: 0,
+            }
+          : undefined
+      }
+      className={
+        isFullscreen
+          ? 'z-[60] overflow-hidden bg-black'
+          : 'relative w-full overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl'
+      }
+    >
+      {/* Fullscreen letterbox tap backdrop outside the 16:9 stage */}
+      {isFullscreen && !session.isPauseOverlayOpen && (
+        <div
+          onClick={handleStageTap}
+          onDoubleClick={toggleFullscreen}
+          aria-label="Toggle playback controls"
+          className="absolute inset-0 z-[5] cursor-pointer bg-transparent"
+        />
       )}
 
-      {/* Responsive Player Layout: Stacked on Mobile Portrait, Side-by-Side on Tablet Landscape & Desktop */}
-      <div className={isFullscreen ? 'block' : 'workout-player-grid'}>
-        {/* Left Column: Official YouTube Player + Live HR Curve & Creator Footer */}
-        <div className="min-w-0 space-y-4">
-          {/* Unified Bulletproof YouTube Embedded Player Container (Persistent across Fullscreen/TV <-> Inline) */}
+      {/* Symmetrical 16:9 video stage (dead-center with zero safe-area offset in portrait & landscape) */}
+      <div
+        className={
+          isFullscreen
+            ? 'somatra-video-stage-16x9 z-10 bg-black [&_iframe]:!pointer-events-none'
+            : 'relative z-10 w-full overflow-hidden bg-black [&_iframe]:!pointer-events-none [&_iframe]:!absolute [&_iframe]:!inset-0 [&_iframe]:!h-full [&_iframe]:!w-full'
+        }
+      >
+        <UniversalYouTubePlayer
+          ref={playerRef}
+          videoId={session.video.youtubeVideoId}
+          title={session.video.title}
+          isPlaying={session.isPlaying && !session.isPauseOverlayOpen}
+          isFullscreen={isFullscreen}
+          volume={volume}
+          isMuted={isMuted}
+          isScrubbing={isScrubbing}
+          onReadyChange={setYtReady}
+          onTimeUpdate={handleTimeUpdate}
+          onStateChange={handlePlayerStateChange}
+          onEnded={handleVideoEnded}
+        />
+
+        {/* Transparent Tap Layer directly above YouTube iframe inside 16:9 stage */}
+        {!session.isPauseOverlayOpen && !showPauseVeil && (
           <div
-            ref={playerWrapperRef}
-            onMouseMove={revealControls}
-            className={
-              isFullscreen
-                ? 'fixed inset-0 z-[60] m-0 h-full w-full overflow-hidden bg-black p-0'
-                : 'relative w-full overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl'
-            }
-          >
-            {/* Fullscreen letterbox tap backdrop outside the 16:9 stage */}
-            {isFullscreen && !session.isPauseOverlayOpen && (
-              <div
-                onClick={handleStageTap}
-                onDoubleClick={toggleFullscreen}
-                aria-label="Toggle playback controls"
-                className="absolute inset-0 z-[5] cursor-pointer bg-transparent"
-              />
-            )}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleStageTap();
+            }}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              toggleFullscreen();
+            }}
+            aria-label="Toggle playback controls"
+            className="absolute inset-0 z-10 cursor-pointer bg-transparent"
+          />
+        )}
 
-            {/* Symmetrical 16:9 video stage (dead-center with zero safe-area offset in portrait & landscape) */}
-            <div
-              className={
-                isFullscreen
-                  ? 'somatra-video-stage-16x9 z-10 bg-black [&_iframe]:!pointer-events-none'
-                  : 'relative z-10 w-full overflow-hidden bg-black [&_iframe]:!pointer-events-none [&_iframe]:!absolute [&_iframe]:!inset-0 [&_iframe]:!h-full [&_iframe]:!w-full'
+        {/* Dark blurred Somatra pause veil covering YouTube's forced pause title & More Videos shelf */}
+        {showPauseVeil && (
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label="Paused — tap to resume workout"
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleWorkoutPlay();
+              scheduleAutoHide(PLAY_AUTO_HIDE_MS);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                toggleWorkoutPlay();
+                scheduleAutoHide(PLAY_AUTO_HIDE_MS);
               }
-            >
-              <UniversalYouTubePlayer
-                ref={playerRef}
-                videoId={session.video.youtubeVideoId}
-                title={session.video.title}
-                isPlaying={session.isPlaying && !session.isPauseOverlayOpen}
-                isFullscreen={isFullscreen}
-                volume={volume}
-                isMuted={isMuted}
-                isScrubbing={isScrubbing}
-                onReadyChange={setYtReady}
-                onTimeUpdate={handleTimeUpdate}
-                onStateChange={handlePlayerStateChange}
-                onEnded={handleVideoEnded}
-              />
-
-              {/* Transparent Tap Layer directly above YouTube iframe inside 16:9 stage */}
-              {!session.isPauseOverlayOpen && (
-                <div
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleStageTap();
-                  }}
-                  onDoubleClick={(e) => {
-                    e.stopPropagation();
-                    toggleFullscreen();
-                  }}
-                  aria-label="Toggle playback controls"
-                  className="absolute inset-0 z-10 cursor-pointer bg-transparent"
-                />
-              )}
+            }}
+            className="absolute inset-0 z-20 flex cursor-pointer items-center justify-center bg-black/65 backdrop-blur-sm transition-opacity"
+          >
+            <div className="inline-flex items-center gap-3 rounded-full border border-white/15 bg-[#0A0C10]/85 px-5 py-2.5 shadow-2xl backdrop-blur-md transition hover:border-white/25 hover:bg-[#0A0C10]/95 active:scale-95">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#EF233C] text-white shadow-lg shadow-[#EF233C]/40">
+                <Play className="ml-0.5 h-4 w-4 fill-current" />
+              </span>
+              <div className="text-left">
+                <span className="block text-xs font-extrabold uppercase tracking-wider text-white">
+                  Paused
+                </span>
+                <span className="block text-[11px] font-medium text-slate-300">
+                  Tap to resume
+                </span>
+              </div>
             </div>
+          </div>
+        )}
+      </div>
 
             {/* UNIFIED TOP HUD FLEX ROW (Auto-hiding Close + Timer/RPE box left; HR/Calories box + Auto-hiding Eye right) */}
             {!session.isPauseOverlayOpen && (
@@ -1358,7 +1350,88 @@ export const Screen09ActivePlayer: React.FC = () => {
                 </motion.div>
               )}
             </AnimatePresence>
+    </div>
+  );
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-4">
+      {/* Top Inline Action Bar (hidden when fullscreen) */}
+      {!isFullscreen && (
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 w-full sm:flex-1">
+            <span className="block text-[11px] font-bold uppercase tracking-widest text-[#00F5A0]">
+              Active Workout {session.queue.length > 1 ? `· Video ${session.queueIndex + 1}/${session.queue.length}` : ''}
+            </span>
+            <h1 className="truncate text-lg font-extrabold text-white sm:text-xl">
+              {session.video.title}
+            </h1>
           </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <TactileButton
+              type="button"
+              onClick={() => {
+                if (!isPro) {
+                  openProPaywall('Live BLE Heart Rate & Zones');
+                  return;
+                }
+                if (bleHrState.status === 'connected') {
+                  void disconnectBleHrSensor();
+                } else {
+                  void connectBleHrSensor();
+                }
+              }}
+              className={`inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-2xl px-3.5 py-2 text-xs font-extrabold transition ${
+                bleHrState.status === 'connected'
+                  ? 'bg-[#EF233C]/18 text-white ring-1 ring-[#EF233C]/45 hover:bg-[#EF233C]/28'
+                  : 'bg-white/8 text-slate-200 ring-1 ring-white/12 hover:bg-white/14'
+              }`}
+            >
+              {bleHrState.status === 'connected' ? (
+                <>
+                  <Heart className="h-3.5 w-3.5 animate-pulse text-[#EF233C]" fill="#EF233C" />
+                  <span className="font-mono-telemetry tabular-nums">
+                    {bleHrState.liveBpm !== null ? `${bleHrState.liveBpm} BPM` : 'HR Live'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Bluetooth className="h-3.5 w-3.5 text-[#EF233C]" />
+                  <span>
+                    {bleHrState.status === 'scanning' || bleHrState.status === 'connecting'
+                      ? 'Pairing HR…'
+                      : 'Connect HR Sensor'}
+                  </span>
+                </>
+              )}
+            </TactileButton>
+            <TactileButton
+              type="button"
+              onClick={toggleTvMode}
+              className="inline-flex min-h-[44px] items-center gap-2 whitespace-nowrap rounded-2xl bg-[#00D9F5]/15 px-3.5 py-2 text-xs font-extrabold text-[#00D9F5] ring-1 ring-[#00D9F5]/35 hover:bg-[#00D9F5]/25"
+            >
+              <Tv className="h-4 w-4 shrink-0" />
+              <span>TV / Fullscreen</span>
+            </TactileButton>
+            <TactileButton
+              type="button"
+              onClick={handleMinimizeWorkout}
+              aria-label="Minimize to Mini-Player"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-2xl bg-white/8 px-3 py-2 text-xs font-bold text-slate-200 ring-1 ring-white/12 hover:bg-white/14"
+            >
+              <PictureInPicture2 className="h-4 w-4" />
+            </TactileButton>
+          </div>
+        </div>
+      )}
+
+      {/* Responsive Player Layout: Stacked on Mobile Portrait, Side-by-Side on Tablet Landscape & Desktop */}
+      <div className={isFullscreen ? 'block' : 'workout-player-grid'}>
+        {/* Left Column: Official YouTube Player + Live HR Curve & Creator Footer */}
+        <div className="min-w-0 space-y-4">
+          {/* Fullscreen renders directly into document.body via Portal so no AppShell safe-area padding can shift it */}
+          {isFullscreen && typeof document !== 'undefined'
+            ? createPortal(playerSurface, document.body)
+            : playerSurface}
 
           {/* Live BLE HR Curve (or No Live HR Sensor State) + Creator Follow Footer */}
           {!isFullscreen && (

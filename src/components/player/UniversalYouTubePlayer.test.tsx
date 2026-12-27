@@ -9,6 +9,7 @@ import {
   DEFAULT_IOS_YOUTUBE_EMBED_PROXY_URL,
   FULL_BLEED_IFRAME_STYLES,
   getUniversalPlayerContainerClassName,
+  IOS_YOUTUBE_EMBED_REV,
   resolveIosYouTubeProxyUrl,
   UniversalYouTubePlayer,
 } from './UniversalYouTubePlayer';
@@ -345,9 +346,9 @@ test('UniversalYouTubePlayer renders explicit inline aspect-video and fullscreen
   assert.ok(inlineHtml.includes('w-full'));
   assert.ok(inlineHtml.includes('overflow-hidden'));
   assert.ok(inlineHtml.includes('bg-black'));
-  assert.ok(inlineHtml.includes('somatra-yt-mount-wrap absolute inset-0 z-0 h-full w-full'));
+  assert.ok(inlineHtml.includes('somatra-yt-mount-wrap pointer-events-none absolute inset-0 z-0 h-full w-full'));
   // Dedicated non-React-mutated mount host has zero inner React children
-  assert.ok(inlineHtml.includes('<div class="somatra-yt-stage"></div>'));
+  assert.ok(inlineHtml.includes('<div class="somatra-yt-stage pointer-events-none"></div>'));
   assert.ok(inlineHtml.includes('HUD'));
 
   const fullscreenHtml = renderToStaticMarkup(
@@ -541,9 +542,8 @@ test('index.css defines unconditional full-bleed !important CSS lock for Univers
   assert.ok(css.includes('top: 50%;'));
   assert.ok(css.includes('left: 50%;'));
   assert.ok(css.includes('transform: translate(-50%, -50%);'));
-  assert.ok(css.includes('width: min(100%, calc(var(--app-height, 100dvh) * 16 / 9));'));
-  assert.ok(css.includes('aspect-ratio: 16 / 9;'));
-  assert.ok(css.includes('max-height: 100%;'));
+  assert.ok(css.includes('width: min(var(--vw, 100vw), calc(var(--vh, 100vh) * 16 / 9));'));
+  assert.ok(css.includes('height: min(var(--vh, 100vh), calc(var(--vw, 100vw) * 9 / 16));'));
   assert.ok(css.includes('transform: none !important;'));
   assert.ok(css.includes('.somatra-yt-mount-wrap iframe'));
   assert.ok(css.includes('.somatra-yt-stage iframe'));
@@ -571,7 +571,7 @@ test('resolveIosYouTubeProxyUrl routes native iOS embeds through VITE_YOUTUBE_EM
       isIosNative: true,
       proxyBaseUrl: '',
     }),
-    `${DEFAULT_IOS_YOUTUBE_EMBED_PROXY_URL}?v=ml6cT4AZdqI`
+    `${DEFAULT_IOS_YOUTUBE_EMBED_PROXY_URL}?v=ml6cT4AZdqI&embedRev=${IOS_YOUTUBE_EMBED_REV}`
   );
 
   assert.equal(
@@ -582,7 +582,7 @@ test('resolveIosYouTubeProxyUrl routes native iOS embeds through VITE_YOUTUBE_EM
       startSec: 45,
       mute: true,
     }),
-    'https://somatra.example.com/youtube-embed.html?v=ml6cT4AZdqI&autoplay=1&start=45&mute=1'
+    `https://somatra.example.com/youtube-embed.html?v=ml6cT4AZdqI&autoplay=1&start=45&mute=1&embedRev=${IOS_YOUTUBE_EMBED_REV}`
   );
 });
 

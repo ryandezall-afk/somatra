@@ -59,6 +59,15 @@ export function syncAppViewport(): void {
 
   const docEl = document.documentElement;
   const height = resolveAppViewportHeight();
+  const fullVw = Number.isFinite(window.innerWidth) ? Math.round(window.innerWidth) : 0;
+  const fullVh = Number.isFinite(window.innerHeight) ? Math.round(window.innerHeight) : 0;
+
+  if (fullVw > 0) {
+    docEl.style.setProperty('--vw', `${fullVw}px`);
+  }
+  if (fullVh > 0) {
+    docEl.style.setProperty('--vh', `${fullVh}px`);
+  }
 
   if (height > 0) {
     // Synchronous micro-invalidation before paint forces iOS WebKit to recompute

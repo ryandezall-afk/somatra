@@ -13,6 +13,8 @@ import { loadYouTubeIframeApi, type YTPlayerInstance } from './youtubeIframeApi'
 export const DEFAULT_IOS_YOUTUBE_EMBED_PROXY_URL =
   'https://ryandezall-afk.github.io/somatra-site/youtube-embed.html';
 
+export const IOS_YOUTUBE_EMBED_REV = '3';
+
 /**
  * Resolves the HTTPS static embed proxy URL for native iOS WKWebView (avoids YouTube
  * Error 153 under `capacitor://localhost`). Uses `VITE_YOUTUBE_EMBED_PROXY_URL` when set
@@ -54,10 +56,11 @@ export function resolveIosYouTubeProxyUrl(
     if (options?.mute !== undefined) {
       url.searchParams.set('mute', options.mute ? '1' : '0');
     }
+    url.searchParams.set('embedRev', IOS_YOUTUBE_EMBED_REV);
     return url.toString();
   } catch {
     const sep = rawBase.includes('?') ? '&' : '?';
-    return `${rawBase}${sep}v=${encodeURIComponent(cleanId)}`;
+    return `${rawBase}${sep}v=${encodeURIComponent(cleanId)}&embedRev=${IOS_YOUTUBE_EMBED_REV}`;
   }
 }
 
@@ -1056,7 +1059,7 @@ export const UniversalYouTubePlayer = forwardRef<
       className={getUniversalPlayerContainerClassName(isFullscreen, className)}
     >
       {/* Absolute-anchored mount isolation wrapper (never squeezed by HUD or aspect-ratio collapse) */}
-      <div className="somatra-yt-mount-wrap absolute inset-0 z-0 h-full w-full">
+      <div className="somatra-yt-mount-wrap pointer-events-none absolute inset-0 z-0 h-full w-full">
         {useIosProxy && iosProxyUrl ? (
           <iframe
             ref={iosProxyIframeRef}
@@ -1068,7 +1071,7 @@ export const UniversalYouTubePlayer = forwardRef<
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
             allowFullScreen
             referrerPolicy="strict-origin-when-cross-origin"
-            className="absolute inset-0 block h-full w-full border-0"
+            className="pointer-events-none absolute inset-0 block h-full w-full border-0"
           />
         ) : (
           <>
@@ -1076,7 +1079,7 @@ export const UniversalYouTubePlayer = forwardRef<
             <div
               ref={mountHostRef}
               aria-hidden={ytApiFailed || undefined}
-              className="somatra-yt-stage"
+              className="somatra-yt-stage pointer-events-none"
             />
 
             {/* Official fallback embed iframe if youtube.com/iframe_api fails to load */}
@@ -1090,7 +1093,7 @@ export const UniversalYouTubePlayer = forwardRef<
                 height="100%"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                 referrerPolicy="strict-origin-when-cross-origin"
-                className="absolute inset-0 block h-full w-full border-0"
+                className="pointer-events-none absolute inset-0 block h-full w-full border-0"
               />
             )}
           </>
