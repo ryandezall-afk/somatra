@@ -537,8 +537,14 @@ test('index.css defines unconditional full-bleed !important CSS lock for Univers
   const css = fs.readFileSync(cssPath, 'utf8');
 
   assert.ok(css.includes('.somatra-video-stage-16x9'));
-  assert.ok(css.includes('width: min(100dvw, calc(100dvh * 16 / 9));'));
-  assert.ok(css.includes('height: min(100dvh, calc(100dvw * 9 / 16));'));
+  assert.ok(css.includes('position: absolute;'));
+  assert.ok(css.includes('top: 50%;'));
+  assert.ok(css.includes('left: 50%;'));
+  assert.ok(css.includes('transform: translate(-50%, -50%);'));
+  assert.ok(css.includes('width: min(100%, calc(var(--app-height, 100dvh) * 16 / 9));'));
+  assert.ok(css.includes('aspect-ratio: 16 / 9;'));
+  assert.ok(css.includes('max-height: 100%;'));
+  assert.ok(css.includes('transform: none !important;'));
   assert.ok(css.includes('.somatra-yt-mount-wrap iframe'));
   assert.ok(css.includes('.somatra-yt-stage iframe'));
   assert.ok(css.includes('position: absolute !important;'));

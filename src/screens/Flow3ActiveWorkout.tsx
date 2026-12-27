@@ -651,7 +651,7 @@ export const Screen09ActivePlayer: React.FC = () => {
             onMouseMove={revealControls}
             className={
               isFullscreen
-                ? 'fixed inset-0 z-[60] flex h-[100dvh] w-[100dvw] items-center justify-center overflow-hidden bg-black'
+                ? 'fixed inset-0 z-[60] m-0 h-full w-full overflow-hidden bg-black p-0'
                 : 'relative w-full overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl'
             }
           >
@@ -669,7 +669,7 @@ export const Screen09ActivePlayer: React.FC = () => {
             <div
               className={
                 isFullscreen
-                  ? 'somatra-video-stage-16x9 relative z-10 flex shrink-0 items-center justify-center overflow-hidden bg-black [&_iframe]:!pointer-events-none [&_iframe]:!absolute [&_iframe]:!inset-0 [&_iframe]:!h-full [&_iframe]:!w-full'
+                  ? 'somatra-video-stage-16x9 z-10 bg-black [&_iframe]:!pointer-events-none'
                   : 'relative z-10 w-full overflow-hidden bg-black [&_iframe]:!pointer-events-none [&_iframe]:!absolute [&_iframe]:!inset-0 [&_iframe]:!h-full [&_iframe]:!w-full'
               }
             >

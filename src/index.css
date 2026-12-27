@@ -248,15 +248,31 @@
 
 /* Universal Full-Bleed YouTube Player Lock (Inline 16:9 + Fullscreen/Landscape) */
 .somatra-video-stage-16x9 {
-  width: min(100dvw, calc(100dvh * 16 / 9));
-  height: min(100dvh, calc(100dvw * 9 / 16));
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  width: min(100%, calc(var(--app-height, 100dvh) * 16 / 9));
+  aspect-ratio: 16 / 9;
+  max-height: 100%;
 }
 
-@media (orientation: landscape) {
-  .somatra-video-stage-16x9 {
-    width: min(100dvw, calc(100dvh * 16 / 9));
-    height: min(100dvh, calc(100dvw * 9 / 16));
-  }
+.somatra-video-stage-16x9 > div,
+.somatra-video-stage-16x9 .somatra-yt-player,
+.somatra-video-stage-16x9 .somatra-yt-mount-wrap,
+.somatra-video-stage-16x9 .somatra-yt-stage,
+.somatra-video-stage-16x9 .somatra-yt-stage > div,
+.somatra-video-stage-16x9 iframe {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  transform: none !important;
 }
 
 .somatra-yt-player {

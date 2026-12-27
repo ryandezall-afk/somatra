@@ -83,6 +83,7 @@ export const FULL_BLEED_IFRAME_STYLES: ReadonlyArray<readonly [string, string]> 
   ['padding', '0'],
   ['display', 'block'],
   ['pointer-events', 'none'],
+  ['transform', 'none'],
 ];
 
 /**
