@@ -314,15 +314,20 @@ function resolveWorkoutLogMuscleTags(
       for (const m of tag.muscle_groups) muscles.add(m);
       focusCounts.set(tag.body_focus, (focusCounts.get(tag.body_focus) ?? 0) + 1);
     }
-    const nonMobility = Array.from(focusCounts.keys()).filter((f) => f !== 'mobility');
+    const nonMobility = Array.from(focusCounts.keys()).filter(
+      (f) => f !== 'mobility' && f !== 'recovery'
+    );
     const body_focus: VideoBodyFocus =
       nonMobility.length === 1
         ? nonMobility[0]
         : nonMobility.length === 0
-          ? 'mobility'
+          ? focusCounts.has('recovery') && !focusCounts.has('mobility')
+            ? 'recovery'
+            : 'mobility'
           : 'full_body';
     return {
-      muscle_groups: muscles.size > 0 ? Array.from(muscles) : ['full_body'],
+      muscle_groups:
+        muscles.size > 0 ? Array.from(muscles) : body_focus === 'recovery' ? [] : ['full_body'],
       body_focus,
     };
   }
@@ -689,7 +694,7 @@ function deriveFatiguedMuscleProfile(
       w.category === 'HIIT' ||
       w.category === 'Cardio' ||
       (w.rpe !== null && w.rpe >= 6);
-    if (!isDemanding || w.body_focus === 'mobility') continue;
+    if (!isDemanding || w.body_focus === 'mobility' || w.body_focus === 'recovery') continue;
 
     for (const m of w.muscle_groups) {
       if (m !== 'full_body') fatiguedMuscles.add(m);
@@ -719,6 +724,7 @@ function deriveFatiguedMuscleProfile(
 function isHeavyOrModerateCandidate(candidate: DailyBriefCatalogCandidate): boolean {
   return (
     candidate.body_focus !== 'mobility' &&
+    candidate.body_focus !== 'recovery' &&
     candidate.category !== 'Mobility' &&
     candidate.category !== 'Meditation' &&
     !(candidate.category === 'Yoga' && candidate.difficulty === 'Beginner')

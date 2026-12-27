@@ -31,7 +31,7 @@ type MuscleGroup =
   | 'calves'
   | 'full_body';
 
-type BodyFocus = 'upper_body' | 'lower_body' | 'full_body' | 'core' | 'mobility';
+type BodyFocus = 'upper_body' | 'lower_body' | 'full_body' | 'core' | 'mobility' | 'recovery';
 type TagCategory = 'strength' | 'hiit' | 'mobility' | 'cardio' | 'yoga' | 'recovery';
 type TagEquipment =
   | 'bodyweight'
@@ -92,6 +92,7 @@ const VALID_BODY_FOCUSES = new Set<BodyFocus>([
   'full_body',
   'core',
   'mobility',
+  'recovery',
 ]);
 
 const VALID_CATEGORIES = new Set<TagCategory>([
@@ -124,16 +125,37 @@ const UPPER_MUSCLES = new Set<MuscleGroup>([
 ]);
 const LOWER_MUSCLES = new Set<MuscleGroup>(['legs', 'quads', 'hamstrings', 'glutes', 'calves']);
 
+const EXPLICIT_MEDITATION_TITLE_PATTERN =
+  /\b(meditation|mindfulness|breathwork|breathing|sleep[\s-]*meditation|guided[\s-]*relaxation|yoga[\s-]*nidra|body[\s-]*scan)\b/i;
+
+const EXPLICIT_FULL_BODY_TITLE_PATTERN =
+  /\b(full[\s-]*body|total[\s-]*body|whole[\s-]*body)\b/i;
+
+const EXPLICIT_UPPER_TITLE_PATTERN =
+  /\b(upper[\s-]*body|arms?|biceps?|triceps?|forearms?|shoulders?|chest|back|push|pull)\b/i;
+
+const EXPLICIT_LOWER_TITLE_PATTERN =
+  /\b(lower[\s-]*body|legs?|glutes?|booty|quads?|hamstrings?|calves)\b/i;
+
+const EXPLICIT_CORE_TITLE_PATTERN =
+  /\b(core|abs?|abdominals?|obliques?|six[\s-]*pack)\b/i;
+
+const TITLE_ARMS_STRICT_PATTERN = /\b(arms?|biceps?|triceps?|forearms?)\b/i;
+
 const SYSTEM_PROMPT = [
   'You are Somatra\'s fitness taxonomy engine.',
   'Given a JSON array of YouTube workout videos (youtube_video_id, title, description, channelTitle), return a JSON array of structured workout tags—one object per input video with the exact same youtube_video_id.',
   'STRICT ALLOWED VALUES:',
   '- muscle_groups: subset of ["arms","biceps","triceps","shoulders","chest","back","core","legs","quads","hamstrings","glutes","calves","full_body"]. Include parent groups when specific muscles are targeted (e.g., if biceps/triceps -> also include "arms"; if glutes/quads/hamstrings -> also include "legs").',
-  '- body_focus: exactly one of "upper_body", "lower_body", "full_body", "core", "mobility".',
+  '- body_focus: exactly one of "upper_body", "lower_body", "full_body", "core", "mobility", "recovery".',
   '- category: exactly one of "strength", "hiit", "mobility", "cardio", "yoga", "recovery".',
   '- equipment: subset of ["bodyweight","dumbbells","kettlebell","resistance_bands","barbell","mat"]. Use ["bodyweight"] when no weights are required.',
   '- difficulty: exactly one of "beginner", "intermediate", "advanced".',
   '- search_keywords: 4 to 8 natural lowercase search phrases/synonyms users would type to find this workout (e.g., "arm workout", "leg day", "upper body", "no equipment", "glutes", "home cardio").',
+  'CRITICAL CLASSIFICATION RULES:',
+  '1. Explicit split terms in the video title ALWAYS take precedence over "full_body": if the title explicitly mentions "Upper Body", "Arms", "Biceps", "Triceps", "Shoulders", "Chest", or "Back" (without "Full Body"/"Total Body"), set body_focus="upper_body" and DO NOT include "full_body" in muscle_groups. If the title mentions "Lower Body", "Legs", "Glutes", "Quads", "Hamstrings", or "Calves" (without "Full Body"/"Total Body"), set body_focus="lower_body" and DO NOT include "full_body". If the title mentions "Core" or "Abs" (without "Full Body" or upper/lower), set body_focus="core" and DO NOT include "full_body".',
+  '2. Only assign "full_body" when the title/description explicitly says "full body" / "total body" / "whole body", OR when it genuinely combines both upper and lower body muscles with no single-split title.',
+  '3. Meditation, mindfulness, breathwork, breathing exercises, sleep meditation, and guided relaxation MUST have category="recovery", body_focus="recovery", and muscle_groups=[] (empty array—never physical muscle groups).',
 ].join(' ');
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -213,13 +235,28 @@ function normalizeEquipmentToken(raw: string): TagEquipment | null {
 function inferBodyFocusFromMuscles(
   muscles: MuscleGroup[],
   category: TagCategory,
-  text: string
+  titleLower: string
 ): BodyFocus {
-  if (category === 'mobility' || category === 'recovery') return 'mobility';
-  if (category === 'yoga' && /\b(stretch|decompress|restorative|wind[\s-]?down|mobility|recovery)\b/i.test(text)) {
+  if (category === 'recovery' || EXPLICIT_MEDITATION_TITLE_PATTERN.test(titleLower)) {
+    return 'recovery';
+  }
+
+  const hasFullBodyTitle = EXPLICIT_FULL_BODY_TITLE_PATTERN.test(titleLower);
+  if (!hasFullBodyTitle) {
+    const hasUpperTitle = EXPLICIT_UPPER_TITLE_PATTERN.test(titleLower);
+    const hasLowerTitle = EXPLICIT_LOWER_TITLE_PATTERN.test(titleLower);
+    const hasCoreTitle = EXPLICIT_CORE_TITLE_PATTERN.test(titleLower);
+
+    if (hasUpperTitle && !hasLowerTitle) return 'upper_body';
+    if (hasLowerTitle && !hasUpperTitle) return 'lower_body';
+    if (hasCoreTitle && !hasUpperTitle && !hasLowerTitle) return 'core';
+  }
+
+  if (category === 'mobility') return 'mobility';
+  if (category === 'yoga' && /\b(stretch|decompress|restorative|wind[\s-]?down|mobility|recovery)\b/i.test(titleLower)) {
     return 'mobility';
   }
-  if (/\b(full[\s-]?body|total[\s-]?body|whole[\s-]?body)\b/i.test(text)) {
+  if (hasFullBodyTitle) {
     return 'full_body';
   }
 
@@ -260,6 +297,11 @@ function buildSearchKeywords(row: {
   } else if (row.body_focus === 'core') {
     kw.add('core workout');
     kw.add('abs');
+  } else if (row.body_focus === 'recovery') {
+    kw.add('recovery');
+    kw.add('meditation');
+    kw.add('mindfulness');
+    kw.add('breathwork');
   } else if (row.body_focus === 'mobility') {
     kw.add('mobility');
     kw.add('stretching');
@@ -297,67 +339,208 @@ function buildSearchKeywords(row: {
   return Array.from(kw).slice(0, 12);
 }
 
-function tagVideoDeterministically(input: VideoTagInput): VideoTagRow {
-  const titleLower = input.title.toLowerCase();
-  const combined = `${input.title} ${input.description} ${input.channelTitle}`.toLowerCase();
-
-  // 1. Category
-  let category: TagCategory = 'strength';
-  if (/\b(meditation|mindfulness|breathwork|breathing\s+exercise|yoga\s+nidra|body\s+scan|relaxation)\b/i.test(combined)) {
-    category = 'recovery';
-  } else if (/\byoga\b/i.test(titleLower)) {
-    category = 'yoga';
-  } else if (/\b(hiit|tabata|amrap|emom|metabolic\s+igniter)\b/i.test(titleLower)) {
-    category = 'hiit';
-  } else if (/\b(mobility|stretch(?:ing)?|flexibility|decompression|wind[\s-]?down|cool[\s-]?down)\b/i.test(titleLower)) {
-    category = 'mobility';
-  } else if (/\b(cardio|aerobic|liss|walk(?:ing)?\s+workout|conditioning|endurance)\b/i.test(titleLower)) {
-    category = 'cardio';
-  }
-
-  // 2. Muscle groups
+function extractMusclesFromText(text: string): Set<MuscleGroup> {
   const muscles = new Set<MuscleGroup>();
-  if (/\b(arms?|biceps?|triceps?|forearms?)\b/i.test(combined)) muscles.add('arms');
-  if (/\bbiceps?\b/i.test(combined)) {
+  if (/\b(arms?|biceps?|triceps?|forearms?)\b/i.test(text)) muscles.add('arms');
+  if (/\bbiceps?\b/i.test(text)) {
     muscles.add('biceps');
     muscles.add('arms');
   }
-  if (/\btriceps?\b/i.test(combined)) {
+  if (/\btriceps?\b/i.test(text)) {
     muscles.add('triceps');
     muscles.add('arms');
   }
-  if (/\b(shoulders?|delts?|deltoids?)\b/i.test(combined)) muscles.add('shoulders');
-  if (/\b(chest|pecs?|push[\s-]?ups?)\b/i.test(combined)) muscles.add('chest');
-  if (/\b(back|lats?|rows?|posterior\s+chain|thoracic|spine)\b/i.test(combined)) muscles.add('back');
-  if (/\b(core|abs|abdominals?|obliques?|six[\s-]?pack|plank)\b/i.test(combined)) muscles.add('core');
-  if (/\b(legs?|lower[\s-]?body|thighs?|squats?|lunges?)\b/i.test(combined)) muscles.add('legs');
-  if (/\b(quads?|quadriceps?)\b/i.test(combined)) {
+  if (/\b(shoulders?|delts?|deltoids?)\b/i.test(text)) muscles.add('shoulders');
+  if (/\b(chest|pecs?|push[\s-]?ups?)\b/i.test(text)) muscles.add('chest');
+  if (/\b(back|lats?|rows?|posterior\s+chain|thoracic|spine)\b/i.test(text)) muscles.add('back');
+  if (/\b(core|abs?|abdominals?|obliques?|six[\s-]?pack|plank)\b/i.test(text)) muscles.add('core');
+  if (/\b(legs?|lower[\s-]?body|thighs?|squats?|lunges?)\b/i.test(text)) muscles.add('legs');
+  if (/\b(quads?|quadriceps?)\b/i.test(text)) {
     muscles.add('quads');
     muscles.add('legs');
   }
-  if (/\b(hamstrings?|rdl|deadlifts?)\b/i.test(combined)) {
+  if (/\b(hamstrings?|rdl|deadlifts?)\b/i.test(text)) {
     muscles.add('hamstrings');
     muscles.add('legs');
   }
-  if (/\b(glutes?|booty|butt|hips?|posterior\s+chain)\b/i.test(combined)) {
+  if (/\b(glutes?|booty|butt|hips?|posterior\s+chain)\b/i.test(text)) {
     muscles.add('glutes');
     muscles.add('legs');
   }
-  if (/\b(calves|calf|ankles?)\b/i.test(combined)) {
+  if (/\b(calves|calf|ankles?)\b/i.test(text)) {
     muscles.add('calves');
     muscles.add('legs');
   }
-  if (/\b(upper[\s-]?body)\b/i.test(combined)) {
-    muscles.add('arms');
-    muscles.add('shoulders');
-    muscles.add('back');
+  return muscles;
+}
+
+function enforceTitleConsistency(row: VideoTagRow, input: VideoTagInput): VideoTagRow {
+  const titleLower = input.title.toLowerCase();
+
+  if (row.category === 'recovery' || EXPLICIT_MEDITATION_TITLE_PATTERN.test(titleLower)) {
+    const next: VideoTagRow = {
+      ...row,
+      category: 'recovery',
+      body_focus: 'recovery',
+      muscle_groups: [],
+    };
+    return {
+      ...next,
+      search_keywords: buildSearchKeywords({ ...next, extra: row.search_keywords }),
+    };
   }
-  if (/\b(full[\s-]?body|total[\s-]?body|whole[\s-]?body)\b/i.test(combined) || muscles.size === 0) {
-    muscles.add('full_body');
+
+  const hasFullBodyTitle = EXPLICIT_FULL_BODY_TITLE_PATTERN.test(titleLower);
+  if (hasFullBodyTitle) return row;
+
+  const hasUpperTitle = EXPLICIT_UPPER_TITLE_PATTERN.test(titleLower);
+  const hasLowerTitle = EXPLICIT_LOWER_TITLE_PATTERN.test(titleLower);
+  const hasCoreTitle = EXPLICIT_CORE_TITLE_PATTERN.test(titleLower);
+
+  if (hasUpperTitle && !hasLowerTitle) {
+    const set = new Set<MuscleGroup>(
+      row.muscle_groups.filter((m) => m !== 'full_body' && !LOWER_MUSCLES.has(m))
+    );
+    if (TITLE_ARMS_STRICT_PATTERN.test(titleLower)) set.add('arms');
+    if (set.size === 0) {
+      set.add('shoulders');
+      set.add('back');
+      set.add('chest');
+    }
+    const next: VideoTagRow = {
+      ...row,
+      body_focus: 'upper_body',
+      muscle_groups: Array.from(set),
+    };
+    return {
+      ...next,
+      search_keywords: buildSearchKeywords({ ...next, extra: row.search_keywords }),
+    };
+  }
+
+  if (hasLowerTitle && !hasUpperTitle) {
+    const set = new Set<MuscleGroup>(
+      row.muscle_groups.filter((m) => m !== 'full_body' && !UPPER_MUSCLES.has(m))
+    );
+    if (set.size === 0) set.add('legs');
+    const next: VideoTagRow = {
+      ...row,
+      body_focus: 'lower_body',
+      muscle_groups: Array.from(set),
+    };
+    return {
+      ...next,
+      search_keywords: buildSearchKeywords({ ...next, extra: row.search_keywords }),
+    };
+  }
+
+  if (hasCoreTitle && !hasUpperTitle && !hasLowerTitle) {
+    const set = new Set<MuscleGroup>(
+      row.muscle_groups.filter((m) => m !== 'full_body' && !UPPER_MUSCLES.has(m) && !LOWER_MUSCLES.has(m))
+    );
+    set.add('core');
+    const next: VideoTagRow = {
+      ...row,
+      body_focus: 'core',
+      muscle_groups: Array.from(set),
+    };
+    return {
+      ...next,
+      search_keywords: buildSearchKeywords({ ...next, extra: row.search_keywords }),
+    };
+  }
+
+  return row;
+}
+
+function tagVideoDeterministically(input: VideoTagInput): VideoTagRow {
+  const titleLower = input.title.toLowerCase();
+  const descLower = input.description.toLowerCase();
+  const combined = `${input.title} ${input.description} ${input.channelTitle}`.toLowerCase();
+
+  // 1. Category
+  const isMeditation = EXPLICIT_MEDITATION_TITLE_PATTERN.test(titleLower);
+  let category: TagCategory = isMeditation ? 'recovery' : 'strength';
+  if (!isMeditation) {
+    if (/\byoga\b/i.test(titleLower)) {
+      category = 'yoga';
+    } else if (/\b(hiit|tabata|amrap|emom|metabolic\s+igniter)\b/i.test(titleLower)) {
+      category = 'hiit';
+    } else if (/\b(mobility|stretch(?:ing)?|flexibility|decompression|wind[\s-]?down|cool[\s-]?down)\b/i.test(titleLower)) {
+      category = 'mobility';
+    } else if (/\b(cardio|aerobic|liss|walk(?:ing)?\s+workout|conditioning|endurance)\b/i.test(titleLower)) {
+      category = 'cardio';
+    }
+  }
+
+  // 2. Muscle groups & Body Focus (explicit title split precedence BEFORE full_body)
+  const muscles = new Set<MuscleGroup>();
+  let body_focus: BodyFocus;
+
+  if (isMeditation || category === 'recovery') {
+    category = 'recovery';
+    body_focus = 'recovery';
+  } else {
+    const hasFullBodyTitle = EXPLICIT_FULL_BODY_TITLE_PATTERN.test(titleLower);
+    const hasUpperTitle = EXPLICIT_UPPER_TITLE_PATTERN.test(titleLower);
+    const hasLowerTitle = EXPLICIT_LOWER_TITLE_PATTERN.test(titleLower);
+    const hasCoreTitle = EXPLICIT_CORE_TITLE_PATTERN.test(titleLower);
+
+    const titleMuscles = extractMusclesFromText(titleLower);
+    const descMuscles = extractMusclesFromText(descLower);
+    for (const m of titleMuscles) muscles.add(m);
+    for (const m of descMuscles) muscles.add(m);
+
+    if (!hasFullBodyTitle && hasUpperTitle && !hasLowerTitle) {
+      muscles.delete('full_body');
+      for (const m of LOWER_MUSCLES) {
+        if (!titleMuscles.has(m)) muscles.delete(m);
+      }
+      if (muscles.size === 0 || (muscles.size === 1 && muscles.has('core'))) {
+        if (TITLE_ARMS_STRICT_PATTERN.test(titleLower)) {
+          muscles.add('arms');
+        } else {
+          muscles.add('shoulders');
+          muscles.add('back');
+          muscles.add('chest');
+        }
+      }
+      body_focus = 'upper_body';
+    } else if (!hasFullBodyTitle && hasLowerTitle && !hasUpperTitle) {
+      muscles.delete('full_body');
+      for (const m of UPPER_MUSCLES) {
+        if (!titleMuscles.has(m)) muscles.delete(m);
+      }
+      if (muscles.size === 0 || (muscles.size === 1 && muscles.has('core'))) {
+        muscles.add('legs');
+      }
+      body_focus = 'lower_body';
+    } else if (!hasFullBodyTitle && hasCoreTitle && !hasUpperTitle && !hasLowerTitle) {
+      muscles.delete('full_body');
+      for (const m of UPPER_MUSCLES) {
+        if (!titleMuscles.has(m)) muscles.delete(m);
+      }
+      for (const m of LOWER_MUSCLES) {
+        if (!titleMuscles.has(m)) muscles.delete(m);
+      }
+      muscles.add('core');
+      body_focus = 'core';
+    } else {
+      const hasUpper = Array.from(muscles).some((m) => UPPER_MUSCLES.has(m));
+      const hasLower = Array.from(muscles).some((m) => LOWER_MUSCLES.has(m));
+      if (
+        hasFullBodyTitle ||
+        EXPLICIT_FULL_BODY_TITLE_PATTERN.test(descLower) ||
+        (hasUpper && hasLower) ||
+        muscles.size === 0
+      ) {
+        muscles.add('full_body');
+      }
+      body_focus = inferBodyFocusFromMuscles(Array.from(muscles), category, titleLower);
+    }
   }
 
   const muscleList = Array.from(muscles);
-  const body_focus = inferBodyFocusFromMuscles(muscleList, category, titleLower);
 
   // 3. Equipment
   const equipment = new Set<TagEquipment>();
@@ -469,22 +652,25 @@ function normalizeAiTagRow(raw: unknown, fallbackInput: VideoTagInput): VideoTag
     ? obj.search_keywords.filter((k): k is string => typeof k === 'string')
     : [];
 
-  return {
-    youtube_video_id: id,
-    muscle_groups,
-    body_focus,
-    category,
-    equipment,
-    difficulty,
-    search_keywords: buildSearchKeywords({
+  return enforceTitleConsistency(
+    {
+      youtube_video_id: id,
       muscle_groups,
       body_focus,
       category,
       equipment,
       difficulty,
-      extra: rawKeywords,
-    }),
-  };
+      search_keywords: buildSearchKeywords({
+        muscle_groups,
+        body_focus,
+        category,
+        equipment,
+        difficulty,
+        extra: rawKeywords,
+      }),
+    },
+    fallbackInput
+  );
 }
 
 async function tagBatchWithGemini(
@@ -687,18 +873,25 @@ Deno.serve(async (req) => {
     }
 
     const cachedById = new Map<string, VideoTagRow>();
+    const inputById = new Map(batch.map((v) => [v.youtube_video_id, v]));
     for (const row of existingRows ?? []) {
       const id = String(row.youtube_video_id);
-      cachedById.set(id, {
+      const rawCached: VideoTagRow = {
         youtube_video_id: id,
-        muscle_groups: Array.isArray(row.muscle_groups) ? (row.muscle_groups as MuscleGroup[]) : ['full_body'],
+        muscle_groups: Array.isArray(row.muscle_groups)
+          ? (row.muscle_groups as MuscleGroup[])
+          : row.body_focus === 'recovery' || row.category === 'recovery'
+            ? []
+            : ['full_body'],
         body_focus: (row.body_focus as BodyFocus) || 'full_body',
         category: (row.category as TagCategory) || 'strength',
         equipment: Array.isArray(row.equipment) ? (row.equipment as TagEquipment[]) : ['bodyweight'],
         difficulty: (row.difficulty as TagDifficulty) || 'intermediate',
         search_keywords: Array.isArray(row.search_keywords) ? (row.search_keywords as string[]) : [],
         tagged_at: row.tagged_at ? String(row.tagged_at) : undefined,
-      });
+      };
+      const sourceInput = inputById.get(id);
+      cachedById.set(id, sourceInput ? enforceTitleConsistency(rawCached, sourceInput) : rawCached);
     }
 
     const uncached = batch.filter((v) => !cachedById.has(v.youtube_video_id));

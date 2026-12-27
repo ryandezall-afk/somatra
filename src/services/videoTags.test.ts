@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  applyTitleTagGuard,
   getCompactCardTagPills,
   matchesBodyFocusQuickFilter,
+  mergeVideoTagsIntoVideos,
   normalizeSearchQuery,
+  resolveVideoTags,
   scoreVideoSearchMatch,
   tagVideoDeterministically,
 } from './videoTags';
-import { filterWorkoutCatalog } from './youtubeCatalog';
-import type { FitnessVideo } from '../types/somatra';
+import { filterWorkoutCatalog, normalizeHydratedVideos } from './youtubeCatalog';
+import { filterCuratedSessions } from './curatedSessions';
+import type { CuratedDailySession, FitnessVideo, VideoTagRecord } from '../types/somatra';
 
 function makeVideo(overrides: Partial<FitnessVideo>): FitnessVideo {
   return {
@@ -154,4 +158,269 @@ test('filterWorkoutCatalog ranks exact body-part and muscle-group matches at the
   assert.equal(matchesBodyFocusQuickFilter(dedicatedLegs, 'legs'), true);
   assert.equal(matchesBodyFocusQuickFilter(coreOnly, 'core'), true);
   assert.equal(matchesBodyFocusQuickFilter(dedicatedArms, 'upper_body'), true);
+});
+
+test('explicit title precedence tags Upper Body, Lower Body, and Mindfulness strictly without full_body', () => {
+  const upperYoga = tagVideoDeterministically({
+    youtube_video_id: 'upperYoga01',
+    title: '25-Minute Upper Body Yoga',
+    description: 'Subscribe for more full body yoga flows and stretches.',
+    category: 'Yoga',
+    muscleFocus: ['Full Body'],
+  });
+  assert.equal(upperYoga.body_focus, 'upper_body');
+  assert.equal(upperYoga.muscle_groups.includes('full_body'), false);
+
+  const upperCircuit = tagVideoDeterministically({
+    youtube_video_id: 'upperCirc02',
+    title: '30 minute Upper Body Circuit Training',
+    description: 'Follow along circuit for strength and endurance.',
+    category: 'Strength',
+    muscleFocus: ['Full Body'],
+  });
+  assert.equal(upperCircuit.body_focus, 'upper_body');
+  assert.equal(upperCircuit.muscle_groups.includes('full_body'), false);
+
+  const lowerStrength = tagVideoDeterministically({
+    youtube_video_id: 'lowerStr003',
+    title: 'Lower Body Strength',
+    description: 'Great full body energy boost with dumbbells.',
+    category: 'Strength',
+    muscleFocus: ['Full Body'],
+  });
+  assert.equal(lowerStrength.body_focus, 'lower_body');
+  assert.equal(lowerStrength.muscle_groups.includes('full_body'), false);
+
+  const mindfulness = tagVideoDeterministically({
+    youtube_video_id: 'mindful0004',
+    title: 'Mindfulness Reset',
+    description: 'Calm breath awareness and gentle grounding.',
+    category: 'Meditation',
+  });
+  assert.equal(mindfulness.body_focus, 'recovery');
+  assert.equal(mindfulness.category, 'recovery');
+  assert.deepEqual(mindfulness.muscle_groups, []);
+
+  // normalizeHydratedVideos should also avoid hardcoding Full Body on split titles
+  const hydrated = normalizeHydratedVideos(
+    [
+      { youtubeVideoId: 'hydUpper001', title: '25-Minute Upper Body Yoga', durationSec: 1500 },
+      { youtubeVideoId: 'hydLower002', title: 'Lower Body Strength', durationSec: 1800 },
+    ],
+    ['hydUpper001', 'hydLower002']
+  );
+  assert.equal(hydrated[0].muscleFocus.includes('Full Body'), false);
+  assert.equal(hydrated[1].muscleFocus.includes('Full Body'), false);
+});
+
+test('applyTitleTagGuard and mergeVideoTagsIntoVideos strip stale full_body badges from split and meditation videos', () => {
+  const upperVideo = makeVideo({
+    id: 'v-upper-stale',
+    youtubeVideoId: 'staleUp0001',
+    title: '25-Minute Upper Body Yoga',
+    category: 'Yoga',
+    muscleFocus: ['Full Body'],
+  });
+  const staleCache: Record<string, VideoTagRecord> = {
+    staleUp0001: {
+      youtube_video_id: 'staleUp0001',
+      muscle_groups: ['full_body'],
+      body_focus: 'full_body',
+      category: 'yoga',
+      equipment: ['mat', 'bodyweight'],
+      difficulty: 'beginner',
+      search_keywords: ['full body'],
+    },
+  };
+
+  const merged = mergeVideoTagsIntoVideos([upperVideo], staleCache);
+  assert.equal(merged[0].aiTags?.body_focus, 'upper_body');
+  assert.equal(merged[0].aiTags?.muscle_groups.includes('full_body'), false);
+  assert.equal(getCompactCardTagPills(resolveVideoTags(upperVideo, staleCache))[0], 'Upper Body');
+
+  const medVideo = makeVideo({
+    id: 'v-med-stale',
+    youtubeVideoId: 'staleMed001',
+    title: '10-Minute Mindfulness Reset',
+    category: 'Meditation',
+  });
+  const guardedMed = applyTitleTagGuard(
+    {
+      youtube_video_id: 'staleMed001',
+      muscle_groups: ['arms', 'full_body'],
+      body_focus: 'full_body',
+      category: 'strength',
+      equipment: ['bodyweight'],
+      difficulty: 'beginner',
+      search_keywords: ['arms'],
+    },
+    medVideo
+  );
+  assert.equal(guardedMed.body_focus, 'recovery');
+  assert.deepEqual(guardedMed.muscle_groups, []);
+});
+
+test('strict body-focus filters exclude Meditation and avoid substring false matches (warm/score) for videos and curated sessions', () => {
+  const armsVideo = makeVideo({
+    id: 'v-arms-strict',
+    youtubeVideoId: 'armsStrict1',
+    title: '20-Minute Dumbbell Biceps & Triceps Arm Sculpt',
+    category: 'Strength',
+    muscleFocus: ['Arms', 'Biceps', 'Triceps'],
+  });
+  const warmupVideo = makeVideo({
+    id: 'v-warmup-trap',
+    youtubeVideoId: 'warmupTrap2',
+    title: '10-Minute Warming Up & Mobility Flow',
+    description: 'Gentle warm-up before training.',
+    category: 'Mobility',
+    muscleFocus: ['Mobility'],
+  });
+  const scoreCardioVideo = makeVideo({
+    id: 'v-score-trap',
+    youtubeVideoId: 'scoreTrap03',
+    title: '20-Minute Cardio Score Builder',
+    description: 'Boost your cardio score with steady pacing.',
+    category: 'Cardio',
+    muscleFocus: ['Cardiovascular'],
+  });
+  const legsVideo = makeVideo({
+    id: 'v-legs-strict',
+    youtubeVideoId: 'legsStrict4',
+    title: '25-Minute Lower Body Glutes & Quads Strength',
+    category: 'Strength',
+    muscleFocus: ['Glutes', 'Quads'],
+  });
+  const coreVideo = makeVideo({
+    id: 'v-core-strict',
+    youtubeVideoId: 'coreStrict5',
+    title: '15-Minute Deep Core & Abs Finisher',
+    category: 'Strength',
+    muscleFocus: ['Core'],
+  });
+  const upperVideo = makeVideo({
+    id: 'v-upper-strict',
+    youtubeVideoId: 'upperStric6',
+    title: '25-Minute Upper Body Back & Shoulders',
+    category: 'Strength',
+    muscleFocus: ['Back', 'Shoulders'],
+  });
+  const fullBodyVideo = makeVideo({
+    id: 'v-full-strict',
+    youtubeVideoId: 'fullStric07',
+    title: '30-Minute Full Body HIIT Conditioning',
+    category: 'HIIT',
+    muscleFocus: ['Full Body'],
+  });
+  const meditationVideo = makeVideo({
+    id: 'v-med-strict',
+    youtubeVideoId: 'medStrict08',
+    title: '10-Minute Guided Mindfulness & Breathwork Reset',
+    description: 'Release tension in your arms, shoulders, legs, and core while breathing.',
+    category: 'Meditation',
+    muscleFocus: ['Breath', 'Mindfulness'],
+  });
+
+  const allVideos = [
+    armsVideo,
+    warmupVideo,
+    scoreCardioVideo,
+    legsVideo,
+    coreVideo,
+    upperVideo,
+    fullBodyVideo,
+    meditationVideo,
+  ];
+
+  // 1. Arms: only genuine arm-focused video; excludes Meditation, warm-up, full-body, legs, core
+  const armsFiltered = filterWorkoutCatalog(allVideos, { bodyFocusFilter: 'arms' });
+  assert.deepEqual(
+    armsFiltered.map((v) => v.id),
+    ['v-arms-strict']
+  );
+
+  // 2. Legs
+  const legsFiltered = filterWorkoutCatalog(allVideos, { bodyFocusFilter: 'legs' });
+  assert.deepEqual(
+    legsFiltered.map((v) => v.id),
+    ['v-legs-strict']
+  );
+
+  // 3. Core (must NOT match "Score")
+  const coreFiltered = filterWorkoutCatalog(allVideos, { bodyFocusFilter: 'core' });
+  assert.deepEqual(
+    coreFiltered.map((v) => v.id),
+    ['v-core-strict']
+  );
+
+  // 4. Upper (matches upper_body + arms + shoulders/back)
+  const upperFiltered = filterWorkoutCatalog(allVideos, { bodyFocusFilter: 'upper_body' });
+  assert.deepEqual(
+    upperFiltered.map((v) => v.id),
+    ['v-arms-strict', 'v-upper-strict']
+  );
+
+  // 5. Full Body (excludes single-split Upper/Lower/Core/Arms and Meditation)
+  const fullBodyFiltered = filterWorkoutCatalog(allVideos, { bodyFocusFilter: 'full_body' });
+  assert.ok(fullBodyFiltered.some((v) => v.id === 'v-full-strict'));
+  assert.equal(fullBodyFiltered.some((v) => v.id === 'v-med-strict'), false);
+  assert.equal(fullBodyFiltered.some((v) => v.id === 'v-upper-strict'), false);
+  assert.equal(fullBodyFiltered.some((v) => v.id === 'v-legs-strict'), false);
+  assert.equal(fullBodyFiltered.some((v) => v.id === 'v-core-strict'), false);
+
+  // 6. Curated Multi-Video Sessions: match based on primary workout video & exclude Meditation
+  const makeSession = (
+    id: string,
+    category: CuratedDailySession['category'],
+    videos: FitnessVideo[]
+  ): CuratedDailySession => ({
+    id,
+    dateKey: '2026-12-26',
+    category,
+    slotIndex: 0,
+    title: `${category} Session`,
+    subtitle: 'Daily Session',
+    description: 'Curated session',
+    difficulty: 'Intermediate',
+    isPlatformCurated: true,
+    isMultiVideoFlow: true,
+    videos,
+    totalDurationSec: videos.reduce((a, v) => a + v.durationSec, 0),
+    totalEstimatedCalories: videos.reduce((a, v) => a + v.estimatedCalories, 0),
+  });
+
+  const sessions: CuratedDailySession[] = [
+    makeSession('s-arms', 'Strength', [warmupVideo, armsVideo]),
+    makeSession('s-legs', 'Strength', [legsVideo, warmupVideo]),
+    makeSession('s-core', 'Strength', [coreVideo, warmupVideo]),
+    makeSession('s-upper', 'Strength', [upperVideo, warmupVideo]),
+    makeSession('s-full', 'HIIT', [fullBodyVideo, warmupVideo]),
+    makeSession('s-med', 'Meditation', [meditationVideo, meditationVideo]),
+  ];
+
+  assert.deepEqual(
+    filterCuratedSessions(sessions, { bodyFocusFilter: 'arms' }).map((s) => s.id),
+    ['s-arms']
+  );
+  assert.deepEqual(
+    filterCuratedSessions(sessions, { bodyFocusFilter: 'legs' }).map((s) => s.id),
+    ['s-legs']
+  );
+  assert.deepEqual(
+    filterCuratedSessions(sessions, { bodyFocusFilter: 'core' }).map((s) => s.id),
+    ['s-core']
+  );
+  assert.deepEqual(
+    filterCuratedSessions(sessions, { bodyFocusFilter: 'upper_body' }).map((s) => s.id),
+    ['s-arms', 's-upper']
+  );
+  assert.deepEqual(
+    filterCuratedSessions(sessions, { bodyFocusFilter: 'full_body' }).map((s) => s.id),
+    ['s-full']
+  );
+  // Zero matching sessions returns empty array so UI hides Curated Sessions section
+  assert.deepEqual(
+    filterCuratedSessions([sessions[5]], { bodyFocusFilter: 'arms' }),
+    []
+  );
 });

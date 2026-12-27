@@ -7,9 +7,12 @@ import type {
 import { getEcosystemClient, getSession } from '../lib/ecosystem';
 import { computeEstimatedCalories } from './workoutMetrics';
 import {
+  formatBodyFocusLabel,
+  formatMuscleGroupLabel,
   matchesBodyFocusQuickFilter,
   normalizeSearchQuery,
   scoreVideoSearchMatch,
+  tagVideoDeterministically,
 } from './videoTags';
 
 /**
@@ -902,6 +905,22 @@ export function normalizeHydratedVideos(
       category
     );
 
+    const derivedTags = tagVideoDeterministically({
+      youtube_video_id: videoId,
+      title,
+      description: meta.description ?? '',
+      channelTitle: meta.channelTitle ?? '',
+      category,
+      equipment,
+      difficulty,
+    });
+    const derivedMuscleFocus =
+      category === 'Meditation' || derivedTags.body_focus === 'recovery'
+        ? ['Nervous System', 'Breath']
+        : derivedTags.muscle_groups.length > 0
+          ? derivedTags.muscle_groups.map((m) => formatMuscleGroupLabel(m))
+          : [formatBodyFocusLabel(derivedTags.body_focus)];
+
     results.push({
       id: `${idPrefix}-${videoId}`,
       youtubeVideoId: videoId,
@@ -913,7 +932,7 @@ export function normalizeHydratedVideos(
       category,
       difficulty,
       equipment,
-      muscleFocus: category === 'Meditation' ? ['Nervous System', 'Breath'] : ['Full Body'],
+      muscleFocus: derivedMuscleFocus,
       estimatedCalories: computeEstimatedCalories(durationSec, category),
       recoveryFit:
         category === 'Yoga' || category === 'Mobility' || category === 'Meditation'

@@ -143,7 +143,13 @@ export type NormalizedMuscleGroup =
   | 'calves'
   | 'full_body';
 
-export type VideoBodyFocus = 'upper_body' | 'lower_body' | 'full_body' | 'core' | 'mobility';
+export type VideoBodyFocus =
+  | 'upper_body'
+  | 'lower_body'
+  | 'full_body'
+  | 'core'
+  | 'mobility'
+  | 'recovery';
 
 export type VideoTagCategory = 'strength' | 'hiit' | 'mobility' | 'cardio' | 'yoga' | 'recovery';
 

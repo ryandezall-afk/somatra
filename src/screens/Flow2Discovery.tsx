@@ -1159,6 +1159,7 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
         difficulty: activeDifficulty,
         lengthRange: activeLengthRange,
         equipment: activeEquipment,
+        tagsMap: videoTagsMap,
       }),
     [
       platformSessions,
@@ -1168,6 +1169,7 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
       activeDifficulty,
       activeLengthRange,
       activeEquipment,
+      videoTagsMap,
     ]
   );
 
@@ -1267,7 +1269,39 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
                 </div>
               </div>
 
-              {/* 2. Difficulty */}
+              {/* 2. Body Focus */}
+              <div className="space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Body Focus
+                </p>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by body focus">
+                  {BODY_FOCUS_QUICK_FILTERS.map((chip) => {
+                    const active = activeBodyFocus === chip.id;
+                    return (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          setFilters((prev) => ({
+                            ...prev,
+                            bodyFocusFilter: chip.id,
+                          }))
+                        }
+                        className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                          active
+                            ? 'bg-[#EF233C] text-white'
+                            : 'bg-white/[0.06] text-slate-300 ring-1 ring-white/10 hover:bg-white/10 hover:text-white'
+                        }`}
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3. Difficulty */}
               <div className="space-y-2">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                   Difficulty
@@ -1293,7 +1327,7 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
                 </div>
               </div>
 
-              {/* 3. Length */}
+              {/* 4. Length */}
               <div className="space-y-2">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                   Length
@@ -1325,7 +1359,7 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
                 </div>
               </div>
 
-              {/* 4. Equipment */}
+              {/* 5. Equipment */}
               <div className="space-y-2">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                   Equipment
@@ -1384,36 +1418,6 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
             >
               {cat}
             </TactileButton>
-          );
-        })}
-      </div>
-
-      {/* Compact Body-Focus Quick Filter Chips (412px mobile-friendly single horizontal row) */}
-      <div
-        aria-label="Filter by body focus"
-        className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar"
-      >
-        {BODY_FOCUS_QUICK_FILTERS.map((chip) => {
-          const active = activeBodyFocus === chip.id;
-          return (
-            <button
-              key={chip.id}
-              type="button"
-              aria-pressed={active}
-              onClick={() =>
-                setFilters((prev) => ({
-                  ...prev,
-                  bodyFocusFilter: chip.id,
-                }))
-              }
-              className={`min-h-[32px] shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
-                active
-                  ? 'bg-[#EF233C]/20 text-[#FF6B7E] ring-1 ring-[#EF233C]/45'
-                  : 'bg-white/[0.04] text-slate-400 ring-1 ring-white/[0.08] hover:bg-white/[0.08] hover:text-slate-200'
-              }`}
-            >
-              {chip.label}
-            </button>
           );
         })}
       </div>

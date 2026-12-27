@@ -2,6 +2,7 @@ import type {
   BodyFocusQuickFilter,
   CuratedDailySession,
   FitnessVideo,
+  VideoTagRecord,
   WorkoutCategory,
   WorkoutDifficulty,
 } from '../types/somatra';
@@ -18,6 +19,7 @@ import {
 import {
   matchesBodyFocusQuickFilter,
   normalizeSearchQuery,
+  resolveVideoTags,
   scoreVideoSearchMatch,
 } from './videoTags';
 
@@ -461,6 +463,26 @@ export function generateDailyCuratedSessionsForDate(
 }
 
 /**
+ * Identifies the primary workout video in a multi-video curated session
+ * (skipping short warm-up primers so body-focus filtering reflects the main workout).
+ */
+export function getPrimarySessionVideo(session: CuratedDailySession): FitnessVideo | null {
+  if (session.videos.length === 0) return null;
+  if (session.videos.length === 1) return session.videos[0];
+
+  const matchingCategory = session.videos.filter((v) => v.category === session.category);
+  const nonPrimerMatching = matchingCategory.filter((v) => !isWarmupPrimer(v));
+  const pool =
+    nonPrimerMatching.length > 0
+      ? nonPrimerMatching
+      : matchingCategory.length > 0
+        ? matchingCategory
+        : session.videos;
+
+  return pool.reduce((best, cur) => (cur.durationSec > best.durationSec ? cur : best), pool[0]);
+}
+
+/**
  * Filters platform curated sessions by search query, category, difficulty, length, and equipment for the Workouts page.
  */
 export function filterCuratedSessions(
@@ -472,6 +494,7 @@ export function filterCuratedSessions(
     difficulty?: WorkoutDifficulty | 'All';
     lengthRange?: WorkoutLengthRange;
     equipment?: string;
+    tagsMap?: Record<string, VideoTagRecord>;
   }
 ): CuratedDailySession[] {
   const nq = normalizeSearchQuery(criteria.query ?? '');
@@ -483,12 +506,18 @@ export function filterCuratedSessions(
     if (criteria.category && criteria.category !== 'All' && s.category !== criteria.category) {
       continue;
     }
-    if (
-      criteria.bodyFocusFilter &&
-      criteria.bodyFocusFilter !== 'all' &&
-      !s.videos.some((v) => matchesBodyFocusQuickFilter(v, criteria.bodyFocusFilter))
-    ) {
-      continue;
+    if (criteria.bodyFocusFilter && criteria.bodyFocusFilter !== 'all') {
+      if (s.category === 'Meditation') {
+        continue;
+      }
+      const primaryVideo = getPrimarySessionVideo(s);
+      if (!primaryVideo) {
+        continue;
+      }
+      const resolvedTags = resolveVideoTags(primaryVideo, criteria.tagsMap);
+      if (!matchesBodyFocusQuickFilter(primaryVideo, criteria.bodyFocusFilter, resolvedTags)) {
+        continue;
+      }
     }
     if (
       criteria.difficulty &&
