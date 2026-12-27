@@ -25,8 +25,8 @@
     /* Native Safe Areas */
     --safe-top: max(env(safe-area-inset-top, 0px), 0px);
     --safe-bottom: max(env(safe-area-inset-bottom, 0px), 0px);
-    --safe-left: max(env(safe-area-inset-left, 0px), 0px);
-    --safe-right: max(env(safe-area-inset-right, 0px), 0px);
+    --safe-left: max(var(--native-safe-left, 0px), env(safe-area-inset-left, 0px), 0px);
+    --safe-right: max(var(--native-safe-right, 0px), env(safe-area-inset-right, 0px), 0px);
   }
 
   html,

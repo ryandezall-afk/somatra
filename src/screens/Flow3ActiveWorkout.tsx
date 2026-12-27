@@ -702,7 +702,7 @@ export const Screen09ActivePlayer: React.FC = () => {
               <div
                 className={`pointer-events-none absolute inset-x-0 top-0 z-30 flex flex-nowrap items-center justify-between gap-2 ${
                   isFullscreen
-                    ? 'pt-[calc(env(safe-area-inset-top,0px)+8px)] pl-[max(12px,env(safe-area-inset-left,0px))] pr-[max(12px,env(safe-area-inset-right,0px))]'
+                    ? 'pt-[calc(env(safe-area-inset-top,0px)+8px)] pl-[max(12px,var(--safe-left))] pr-[max(12px,var(--safe-right))]'
                     : 'px-3 pt-3'
                 }`}
               >
@@ -914,7 +914,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                 }}
                 className={`absolute inset-x-0 bottom-0 z-30 transition-all duration-300 ${
                   isFullscreen
-                    ? 'pb-[calc(env(safe-area-inset-bottom,0px)+10px)] pl-[max(12px,env(safe-area-inset-left,0px))] pr-[max(12px,env(safe-area-inset-right,0px))] [@media(orientation:landscape)]:pb-[max(8px,env(safe-area-inset-bottom,0px))] [@media(orientation:landscape)]:pl-[max(16px,env(safe-area-inset-left,0px))] [@media(orientation:landscape)]:pr-[max(16px,env(safe-area-inset-right,0px))]'
+                    ? 'pb-[calc(env(safe-area-inset-bottom,0px)+10px)] pl-[max(12px,var(--safe-left))] pr-[max(12px,var(--safe-right))] [@media(orientation:landscape)]:pb-[max(8px,env(safe-area-inset-bottom,0px))] [@media(orientation:landscape)]:pl-[max(16px,var(--safe-left))] [@media(orientation:landscape)]:pr-[max(16px,var(--safe-right))]'
                     : 'px-2.5 pb-2.5'
                 } ${
                   controlsVisible
@@ -1143,8 +1143,8 @@ export const Screen09ActivePlayer: React.FC = () => {
                     isFullscreen
                       ? {
                           top: 'calc(env(safe-area-inset-top, 0px) + 56px)',
-                          left: 'max(12px, env(safe-area-inset-left, 0px))',
-                          right: 'max(12px, env(safe-area-inset-right, 0px))',
+                          left: 'max(12px, var(--safe-left))',
+                          right: 'max(12px, var(--safe-right))',
                         }
                       : undefined
                   }
@@ -1248,8 +1248,8 @@ export const Screen09ActivePlayer: React.FC = () => {
                       ? {
                           paddingTop: 'calc(env(safe-area-inset-top, 0px) + 1.25rem)',
                           paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 1.75rem)',
-                          paddingLeft: 'calc(env(safe-area-inset-left, 0px) + 1.25rem)',
-                          paddingRight: 'calc(env(safe-area-inset-right, 0px) + 1.25rem)',
+                          paddingLeft: 'calc(var(--safe-left) + 1.25rem)',
+                          paddingRight: 'calc(var(--safe-right) + 1.25rem)',
                         }
                       : undefined
                   }
