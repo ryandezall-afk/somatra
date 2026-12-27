@@ -5,12 +5,8 @@ import Capacitor
 
 /**
  * WKWebView subclass that strips horizontal `safeAreaInsets` (Dynamic Island / notch)
- * in landscape orientation.
- *
- * UIKit clamps/ignores negative `additionalSafeAreaInsets`, so overriding `safeAreaInsets`
- * directly on WKWebView is the only way to stop WebKit from propagating a 59pt Dynamic Island
- * offset into cross-origin child iframes (like YouTube's `youtube-nocookie.com/embed` player,
- * which lacks `viewport-fit=cover`).
+ * in landscape orientation so cross-origin iframes (like YouTube's embed player) never
+ * receive a Dynamic Island horizontal offset.
  */
 final class SomatraWKWebView: WKWebView {
     override var safeAreaInsets: UIEdgeInsets {
@@ -24,9 +20,13 @@ final class SomatraWKWebView: WKWebView {
 
 /**
  * Custom CAPBridgeViewController hosting `SomatraWKWebView`.
- * Forwards the real window horizontal safe-area insets to CSS as `--native-safe-left`
- * and `--native-safe-right` so Somatra's HUD controls still clear the Dynamic Island
- * while the YouTube video renders dead-center with zero horizontal offset.
+ *
+ * SwiftUI's `UIViewControllerRepresentable` inside `WindowGroup` can inset the hosted
+ * controller's frame by ~59pt on the Dynamic Island side in landscape even with
+ * `.ignoresSafeArea()`. Pinning `view.frame` to `window.bounds` (converted into
+ * `superview` coordinates) forces the WKWebView edge-to-edge `(0, 0, fullWidth, fullHeight)`
+ * across every orientation while forwarding the real horizontal safe-area insets to CSS
+ * as `--native-safe-left` and `--native-safe-right` for Somatra's HUD controls.
  */
 public final class SomatraBridgeViewController: CAPBridgeViewController {
     private var lastAppliedNativeLeft: CGFloat = -1
@@ -46,14 +46,17 @@ public final class SomatraBridgeViewController: CAPBridgeViewController {
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        pinWebViewToFullWindowBounds()
         syncNativeSafeAreaCssVars(force: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.pinWebViewToFullWindowBounds()
             self?.syncNativeSafeAreaCssVars(force: true)
         }
     }
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        pinWebViewToFullWindowBounds()
         syncNativeSafeAreaCssVars(force: false)
         if let scrollView = webView?.scrollView {
             if scrollView.contentInset != .zero {
@@ -70,13 +73,34 @@ public final class SomatraBridgeViewController: CAPBridgeViewController {
 
     public override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
+        pinWebViewToFullWindowBounds()
         syncNativeSafeAreaCssVars(force: false)
     }
 
     public override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
-        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            self?.pinWebViewToFullWindowBounds()
+        }) { [weak self] _ in
+            self?.pinWebViewToFullWindowBounds()
             self?.syncNativeSafeAreaCssVars(force: true)
+        }
+    }
+
+    private func pinWebViewToFullWindowBounds() {
+        guard let window = view.window, let superview = view.superview else { return }
+        // Walk up any SwiftUI hosting wrappers so none clip our edge-to-edge frame
+        var ancestor: UIView? = superview
+        while let current = ancestor, current !== window {
+            if current.clipsToBounds {
+                current.clipsToBounds = false
+            }
+            ancestor = current.superview
+        }
+
+        let targetFrame = superview.convert(window.bounds, from: window)
+        if !view.frame.equalTo(targetFrame) {
+            view.frame = targetFrame
         }
     }
 

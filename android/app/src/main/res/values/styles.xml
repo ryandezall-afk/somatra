@@ -27,6 +27,7 @@
         <item name="android:navigationBarColor">#0A0C10</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="28">shortEdges</item>
         <item name="android:background">@null</item>
     </style>
 

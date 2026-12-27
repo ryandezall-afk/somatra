@@ -914,7 +914,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                 }}
                 className={`absolute inset-x-0 bottom-0 z-30 transition-all duration-300 ${
                   isFullscreen
-                    ? 'pb-[calc(env(safe-area-inset-bottom,0px)+10px)] pl-[max(12px,var(--safe-left))] pr-[max(12px,var(--safe-right))] [@media(orientation:landscape)]:pb-[max(8px,env(safe-area-inset-bottom,0px))] [@media(orientation:landscape)]:pl-[max(16px,var(--safe-left))] [@media(orientation:landscape)]:pr-[max(16px,var(--safe-right))]'
+                    ? 'pb-[calc(env(safe-area-inset-bottom,0px)+10px)] px-[max(12px,var(--safe-left),var(--safe-right))] [@media(orientation:landscape)]:pb-[max(8px,env(safe-area-inset-bottom,0px))] [@media(orientation:landscape)]:px-[max(16px,var(--safe-left),var(--safe-right))]'
                     : 'px-2.5 pb-2.5'
                 } ${
                   controlsVisible
