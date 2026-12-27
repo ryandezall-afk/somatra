@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  bleHrManager,
   computeWallClockElapsedSec,
   computeZonePercentagesFromSeconds,
   createLiveGpsTracker,
@@ -9,6 +10,7 @@ import {
   getHeartRateZone,
   haversineDistanceMeters,
   parseBleHeartRateMeasurement,
+  WATCH_STALE_TIMEOUT_MS,
 } from './liveMetricsService';
 
 test('parseBleHeartRateMeasurement parses both 8-bit and 16-bit GATT HR payloads', () => {
@@ -103,4 +105,46 @@ test('computeWallClockElapsedSec remains accurate across pauses and background s
     }),
     210
   );
+});
+
+test('bleHrManager ingests Apple Watch telemetry, enforces 15s stale timeout, and clears on workout_ended', () => {
+  const t0 = 1_700_000_000_000;
+  bleHrManager.clearWatchTelemetry();
+
+  // Valid Watch BPM lights up state with Apple Watch source and zone
+  bleHrManager.ingestWatchTelemetry(
+    {
+      type: 'telemetry',
+      bpm: 156,
+      activeKcal: 120,
+      elapsedSec: 420,
+      workoutType: 'hiit',
+      state: 'running',
+      timestamp: t0,
+    },
+    t0
+  );
+
+  const live = bleHrManager.getState(t0 + 2_000);
+  assert.equal(live.status, 'connected');
+  assert.equal(live.source, 'apple_watch');
+  assert.equal(live.deviceName, 'Apple Watch');
+  assert.equal(live.liveBpm, 156);
+  assert.equal(live.liveZone, 4);
+
+  // Stale after >15 seconds resets cleanly to disconnected / null BPM
+  const stale = bleHrManager.getState(t0 + WATCH_STALE_TIMEOUT_MS + 1);
+  assert.equal(stale.status, 'disconnected');
+  assert.equal(stale.liveBpm, null);
+  assert.equal(stale.liveZone, null);
+  assert.equal(stale.source, null);
+
+  // Re-ingest and verify workout_ended clears immediately
+  bleHrManager.ingestWatchTelemetry({ type: 'telemetry', bpm: 138, state: 'running' }, t0 + 20_000);
+  assert.equal(bleHrManager.getState(t0 + 21_000).liveBpm, 138);
+
+  bleHrManager.ingestWatchTelemetry({ type: 'workout_ended', state: 'ended' }, t0 + 22_000);
+  const ended = bleHrManager.getState(t0 + 22_000);
+  assert.equal(ended.status, 'disconnected');
+  assert.equal(ended.liveBpm, null);
 });

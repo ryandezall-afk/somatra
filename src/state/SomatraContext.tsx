@@ -70,6 +70,7 @@ import {
   computeWallClockElapsedSec,
   estimateLiveCaloriesPerSecond,
   getHeartRateZone,
+  WATCH_WORKOUT_ENDED_EVENT,
   type BleHrState,
 } from '../services/liveMetricsService';
 import { getNativeHealthPlatformCopy, isNativeCapacitorApp } from '../lib/platform';
@@ -2022,6 +2023,34 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     tickActiveWorkoutFromWallClock,
   ]);
 
+  // Auto-sync Apple Health when the Somatra Apple Watch app finishes a workout
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return;
+    }
+
+    let followUpTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const handleWatchWorkoutEnded = () => {
+      if (!isNativeHealthPlatform()) return;
+      void syncHealthConnect({ requestPermissionsIfNeeded: false });
+      if (followUpTimer !== null) {
+        globalThis.clearTimeout(followUpTimer);
+      }
+      followUpTimer = globalThis.setTimeout(() => {
+        void syncHealthConnect({ requestPermissionsIfNeeded: false });
+      }, 2500);
+    };
+
+    window.addEventListener(WATCH_WORKOUT_ENDED_EVENT, handleWatchWorkoutEnded);
+    return () => {
+      window.removeEventListener(WATCH_WORKOUT_ENDED_EVENT, handleWatchWorkoutEnded);
+      if (followUpTimer !== null) {
+        globalThis.clearTimeout(followUpTimer);
+      }
+    };
+  }, [syncHealthConnect]);
+
   const connectWearable = useCallback(
     (id?: WearableProviderId) => {
       const targetId: WearableProviderId = id ?? 'health_connect';
@@ -3222,7 +3251,11 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         maxHr,
         hrZones,
         rpe: finalRpe,
-        wearableProvider: hasRealBleHr ? 'ble_hr' : null,
+        wearableProvider: hasRealBleHr
+          ? bleHrState.source === 'apple_watch'
+            ? 'apple_watch'
+            : 'ble_hr'
+          : null,
         completedAt: endedAtIso,
       };
 

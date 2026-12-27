@@ -12,6 +12,7 @@ import {
   Play,
   RefreshCw,
   Square,
+  Watch,
 } from 'lucide-react';
 import { useSomatra } from '../state/SomatraContext';
 import { computeHrZoneDistribution } from '../services/workoutMetrics';
@@ -357,7 +358,9 @@ export const TrackScreen: React.FC = () => {
       : '';
     const sensorNotes =
       bleHrState.status === 'connected' && bleHrState.deviceName
-        ? ` · BLE HR: ${bleHrState.deviceName}`
+        ? bleHrState.source === 'apple_watch'
+          ? ' · Apple Watch'
+          : ` · BLE HR: ${bleHrState.deviceName}`
         : '';
 
     const logged = logFreestyleWorkout({
@@ -403,9 +406,19 @@ export const TrackScreen: React.FC = () => {
       >
         {isConnected ? (
           <>
-            <Heart className="h-3.5 w-3.5 animate-pulse text-[#EF233C]" fill="#EF233C" />
+            {bleHrState.source === 'apple_watch' ? (
+              <Watch className="h-3.5 w-3.5 text-[#00F5A0]" />
+            ) : (
+              <Heart className="h-3.5 w-3.5 animate-pulse text-[#EF233C]" fill="#EF233C" />
+            )}
             <span className="font-mono-telemetry tabular-nums">
-              {bleHrState.liveBpm !== null ? `${bleHrState.liveBpm} BPM` : 'HR Live'}
+              {bleHrState.source === 'apple_watch'
+                ? bleHrState.liveBpm !== null
+                  ? `Apple Watch · ${bleHrState.liveBpm} BPM`
+                  : 'Apple Watch'
+                : bleHrState.liveBpm !== null
+                  ? `${bleHrState.liveBpm} BPM`
+                  : 'HR Live'}
             </span>
           </>
         ) : (
@@ -558,7 +571,9 @@ export const TrackScreen: React.FC = () => {
                 <span className="ml-1 text-xs font-semibold text-slate-400">BPM</span>
               </p>
               <p className="mt-0.5 text-[11px] text-slate-400">
-                {liveBpm !== null ? currentZoneMeta.label : 'No live HR sensor'}
+                {liveBpm !== null
+                  ? `${currentZoneMeta.label}${bleHrState.deviceName ? ` · ${bleHrState.deviceName}` : ''}`
+                  : 'No live HR sensor'}
               </p>
             </div>
 

@@ -819,6 +819,11 @@ export const Screen09ActivePlayer: React.FC = () => {
 
                       {hasLiveBleHr ? (
                         <div className="flex items-center gap-1 whitespace-nowrap font-mono-telemetry text-[10px] font-bold leading-tight text-amber-300 sm:gap-1.5 sm:text-[11px]">
+                          {bleHrState.source === 'apple_watch' && (
+                            <span className="text-[9px] font-semibold text-[#00F5A0]">
+                              Apple Watch
+                            </span>
+                          )}
                           <Flame className="h-3 w-3 shrink-0 text-amber-400" />
                           <AnimatedNumber value={session.liveCalories} suffix=" kcal" />
                           {zoneInfo && (
@@ -1269,7 +1274,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <span className="rounded-full bg-white/10 px-3 py-1.5 font-mono-telemetry text-xs font-bold text-slate-200">
                         {hasLiveBleHr && session.liveHrBpm !== null
-                          ? `BLE HR · ${session.liveHrBpm} BPM`
+                          ? `${bleHrState.source === 'apple_watch' ? 'Apple Watch' : 'BLE HR'} · ${session.liveHrBpm} BPM`
                           : 'No live HR sensor'}
                       </span>
                       {isFullscreen && (
@@ -1388,9 +1393,19 @@ export const Screen09ActivePlayer: React.FC = () => {
             >
               {bleHrState.status === 'connected' ? (
                 <>
-                  <Heart className="h-3.5 w-3.5 animate-pulse text-[#EF233C]" fill="#EF233C" />
+                  {bleHrState.source === 'apple_watch' ? (
+                    <Watch className="h-3.5 w-3.5 text-[#00F5A0]" />
+                  ) : (
+                    <Heart className="h-3.5 w-3.5 animate-pulse text-[#EF233C]" fill="#EF233C" />
+                  )}
                   <span className="font-mono-telemetry tabular-nums">
-                    {bleHrState.liveBpm !== null ? `${bleHrState.liveBpm} BPM` : 'HR Live'}
+                    {bleHrState.source === 'apple_watch'
+                      ? bleHrState.liveBpm !== null
+                        ? `Apple Watch · ${bleHrState.liveBpm} BPM`
+                        : 'Apple Watch'
+                      : bleHrState.liveBpm !== null
+                        ? `${bleHrState.liveBpm} BPM`
+                        : 'HR Live'}
                   </span>
                 </>
               ) : (

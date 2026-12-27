@@ -28,10 +28,34 @@ export interface LiveGpsSnapshot {
   error?: string;
 }
 
+export const WATCH_TELEMETRY_EVENT = 'somatraWatchTelemetry';
+export const WATCH_WORKOUT_ENDED_EVENT = 'somatraWatchWorkoutEnded';
+export const WATCH_STALE_TIMEOUT_MS = 15_000;
+
+export interface WatchTelemetryPayload {
+  type?: string;
+  bpm?: number;
+  activeKcal?: number;
+  elapsedSec?: number;
+  workoutType?: string;
+  state?: string;
+  timestamp?: number;
+}
+
+export interface WatchWorkoutEndedPayload {
+  type?: string;
+  workoutType?: string;
+  durationSec?: number;
+  avgBpm?: number;
+  activeKcal?: number;
+  timestamp?: number;
+}
+
 export interface BleHrState {
   status: 'disconnected' | 'scanning' | 'connecting' | 'connected';
   deviceId: string | null;
   deviceName: string | null;
+  source?: 'ble' | 'apple_watch' | null;
   liveBpm: number | null;
   liveZone: 1 | 2 | 3 | 4 | 5 | null;
   lastUpdatedMs: number | null;
@@ -497,6 +521,7 @@ class LiveBleHeartRateManager {
     status: 'disconnected',
     deviceId: null,
     deviceName: null,
+    source: null,
     liveBpm: null,
     liveZone: null,
     lastUpdatedMs: null,
@@ -507,8 +532,93 @@ class LiveBleHeartRateManager {
   private webDevice: WebBluetoothDeviceLike | null = null;
   private webChar: WebBluetoothCharacteristicLike | null = null;
   private webCharHandler: ((ev: { target?: { value?: DataView } }) => void) | null = null;
+  private watchStaleTimer: ReturnType<typeof setTimeout> | null = null;
 
-  public getState(): BleHrState {
+  constructor() {
+    this.attachWatchListeners();
+  }
+
+  private attachWatchListeners(): void {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return;
+    }
+
+    window.addEventListener(WATCH_TELEMETRY_EVENT, (event: Event) => {
+      const detail = (event as CustomEvent<WatchTelemetryPayload | undefined>).detail;
+      this.ingestWatchTelemetry(detail);
+    });
+
+    window.addEventListener(WATCH_WORKOUT_ENDED_EVENT, () => {
+      this.clearWatchTelemetry();
+    });
+  }
+
+  public ingestWatchTelemetry(
+    payload: WatchTelemetryPayload | null | undefined,
+    nowMs: number = Date.now()
+  ): void {
+    if (!payload || typeof payload !== 'object') return;
+
+    if (payload.state === 'ended' || payload.type === 'workout_ended') {
+      this.clearWatchTelemetry();
+      return;
+    }
+
+    // Do not override an actively connected physical BLE HR chest strap.
+    if (this.state.status === 'connected' && this.state.source === 'ble') {
+      return;
+    }
+
+    const rawBpm = typeof payload.bpm === 'number' ? Math.round(payload.bpm) : NaN;
+    if (!Number.isFinite(rawBpm) || rawBpm < 30 || rawBpm > 240) {
+      return;
+    }
+
+    if (this.watchStaleTimer !== null) {
+      globalThis.clearTimeout(this.watchStaleTimer);
+    }
+    this.watchStaleTimer = globalThis.setTimeout(() => {
+      this.clearWatchTelemetry();
+    }, WATCH_STALE_TIMEOUT_MS);
+
+    this.updateState({
+      status: 'connected',
+      deviceId: 'apple-watch',
+      deviceName: 'Apple Watch',
+      source: 'apple_watch',
+      liveBpm: rawBpm,
+      liveZone: getHeartRateZone(rawBpm),
+      lastUpdatedMs: nowMs,
+      error: null,
+    });
+  }
+
+  public clearWatchTelemetry(): void {
+    if (this.watchStaleTimer !== null) {
+      globalThis.clearTimeout(this.watchStaleTimer);
+      this.watchStaleTimer = null;
+    }
+    if (this.state.source !== 'apple_watch') return;
+    this.updateState({
+      status: 'disconnected',
+      deviceId: null,
+      deviceName: null,
+      source: null,
+      liveBpm: null,
+      liveZone: null,
+      lastUpdatedMs: null,
+      error: null,
+    });
+  }
+
+  public getState(nowMs: number = Date.now()): BleHrState {
+    if (
+      this.state.source === 'apple_watch' &&
+      this.state.lastUpdatedMs !== null &&
+      nowMs - this.state.lastUpdatedMs > WATCH_STALE_TIMEOUT_MS
+    ) {
+      this.clearWatchTelemetry();
+    }
     return { ...this.state };
   }
 
@@ -522,7 +632,7 @@ class LiveBleHeartRateManager {
 
   private updateState(patch: Partial<BleHrState>): void {
     this.state = { ...this.state, ...patch };
-    const snap = this.getState();
+    const snap = { ...this.state };
     for (const listener of this.listeners) {
       listener(snap);
     }
@@ -533,6 +643,7 @@ class LiveBleHeartRateManager {
     if (bpm === null) return;
     this.updateState({
       status: 'connected',
+      source: 'ble',
       liveBpm: bpm,
       liveZone: getHeartRateZone(bpm),
       lastUpdatedMs: Date.now(),
@@ -589,6 +700,7 @@ class LiveBleHeartRateManager {
           status: 'connected',
           deviceId: device.deviceId,
           deviceName: device.name || 'BLE HR Sensor',
+          source: 'ble',
           error: null,
         });
 
@@ -674,6 +786,7 @@ class LiveBleHeartRateManager {
         status: 'connected',
         deviceId: device.id,
         deviceName: device.name || 'BLE HR Sensor',
+        source: 'ble',
         error: null,
       });
 
@@ -695,6 +808,11 @@ class LiveBleHeartRateManager {
   }
 
   public async disconnect(): Promise<void> {
+    if (this.state.source === 'apple_watch') {
+      this.clearWatchTelemetry();
+      return;
+    }
+
     const activeId = this.state.deviceId;
     if (Capacitor.isNativePlatform() && activeId) {
       try {
@@ -727,6 +845,7 @@ class LiveBleHeartRateManager {
       status: 'disconnected',
       deviceId: null,
       deviceName: null,
+      source: null,
       liveBpm: null,
       liveZone: null,
       lastUpdatedMs: null,

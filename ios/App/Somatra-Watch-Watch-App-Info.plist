@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Somatra Watch reads your live heart rate and active energy during workouts to stream BPM to your iPhone and calculate training intensity.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Somatra Watch saves your completed workouts and active calories to Apple Health so they count toward your Apple Fitness rings.</string>
 	<key>UIBackgroundModes</key>
 	<array/>
 	<key>WKBackgroundModes</key>
