@@ -116,6 +116,10 @@ public final class SomatraBridgeViewController: CAPBridgeViewController {
         lastAppliedNativeLeft = exposedLeft
         lastAppliedNativeRight = exposedRight
 
+        if let w = view.window, let wv = webView {
+            CAPLog.print("[SomatraLayout] win=\(w.bounds) view=\(view.frame) offset=\(wv.scrollView.contentOffset) wvSafe=\(wv.safeAreaInsets) winSafe=\(w.safeAreaInsets)")
+        }
+
         let js = """
         (function(){
           var r = document.documentElement;
