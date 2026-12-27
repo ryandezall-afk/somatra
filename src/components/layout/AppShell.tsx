@@ -72,8 +72,13 @@ export const AppShell: React.FC<{
     currentScreen.startsWith('03_') ||
     currentScreen.startsWith('04_');
   const isOnboarding = isWelcome || isOnboardingStep;
+  const isFullscreenPlayer = Boolean(
+    activeWorkout?.isFullscreen &&
+      !activeWorkout.isMinimized &&
+      (currentScreen === '09_player' || currentScreen === '10_pause_overlay')
+  );
   const devModeActive = import.meta.env.DEV && isDevMode;
-  const showHeader = !isWelcome && (!isOnboardingStep || devModeActive);
+  const showHeader = !isWelcome && !isFullscreenPlayer && (!isOnboardingStep || devModeActive);
 
   const userMetadata = session?.user?.user_metadata as
     | { avatar_url?: string; picture?: string; full_name?: string; name?: string }
@@ -162,7 +167,7 @@ export const AppShell: React.FC<{
   return (
     <>
       <div
-        className={`flex h-[100dvh] w-full max-w-full flex-col overflow-hidden text-slate-100 ${
+        className={`flex h-[var(--app-height,100dvh)] w-full max-w-full flex-col overflow-hidden text-slate-100 ${
           isOnboardingStep ? 'bg-[#0A0C10]' : 'somatra-ambient-bg'
         }`}
       >
@@ -175,6 +180,7 @@ export const AppShell: React.FC<{
           {/* Top Frosted Header (hidden during onboarding unless ?dev=1 is active) */}
           {showHeader && (
             <header
+              data-somatra-fixed-bar="true"
               className={`sticky top-0 z-30 w-full max-w-full overflow-x-hidden border-b border-white/8 bg-[#0A0C10]/88 backdrop-blur-xl pt-[calc(env(safe-area-inset-top,0px)+4px)] transition-transform duration-200 ease-out will-change-transform focus-within:translate-y-0 ${
                 isHeaderHidden ? '-translate-y-full' : 'translate-y-0'
               }`}
@@ -304,17 +310,19 @@ export const AppShell: React.FC<{
       </div>
 
       {/* Subtle Frosted Scrim Behind & Below Bottom Nav Bar */}
-      {!isOnboarding && (
+      {!isOnboarding && !isFullscreenPlayer && (
         <div
           aria-hidden="true"
+          data-somatra-fixed-bar="true"
           className="pointer-events-none fixed bottom-0 left-0 right-0 z-40 somatra-nav-bottom-blur"
         />
       )}
 
       {/* Sleek Frosted Glass Floating Bottom Dock */}
-      {!isOnboarding && (
+      {!isOnboarding && !isFullscreenPlayer && (
         <nav
           aria-label="Primary navigation"
+          data-somatra-fixed-bar="true"
           className={`fixed bottom-0 left-0 right-0 z-50 ${
             isIos
               ? 'pb-[max(8px,calc(env(safe-area-inset-bottom,0px)-10px))]'

@@ -19,6 +19,8 @@ export interface YTPlayerInstance {
   loadVideoById: (videoId: string, startSeconds?: number) => void;
   setSize: (width: number, height: number) => void;
   getIframe?: () => HTMLIFrameElement;
+  unloadModule?: (moduleName: string) => void;
+  setOption?: (moduleName: string, option: string, value: unknown) => void;
   destroy: () => void;
 }
 
@@ -30,6 +32,8 @@ export interface YTPlayerOptions {
   playerVars?: {
     autoplay?: 0 | 1;
     controls?: 0 | 1;
+    cc_load_policy?: 0 | 1;
+    iv_load_policy?: 1 | 3;
     disablekb?: 0 | 1;
     fs?: 0 | 1;
     rel?: 0 | 1;

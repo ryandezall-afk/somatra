@@ -536,6 +536,9 @@ test('index.css defines unconditional full-bleed !important CSS lock for Univers
   const cssPath = path.resolve(process.cwd(), 'src/index.css');
   const css = fs.readFileSync(cssPath, 'utf8');
 
+  assert.ok(css.includes('.somatra-video-stage-16x9'));
+  assert.ok(css.includes('width: min(100dvw, calc(100dvh * 16 / 9));'));
+  assert.ok(css.includes('height: min(100dvh, calc(100dvw * 9 / 16));'));
   assert.ok(css.includes('.somatra-yt-mount-wrap iframe'));
   assert.ok(css.includes('.somatra-yt-stage iframe'));
   assert.ok(css.includes('position: absolute !important;'));
@@ -587,6 +590,12 @@ test('public/youtube-embed.html sets strict-origin-when-cross-origin referrer an
   assert.ok(html.includes("embedUrl.searchParams.set('rel', '0')"));
   assert.ok(html.includes("embedUrl.searchParams.set('modestbranding', '1')"));
   assert.ok(html.includes("embedUrl.searchParams.set('enablejsapi', '1')"));
+  assert.ok(html.includes("embedUrl.searchParams.set('cc_load_policy', '0')"));
+  assert.ok(html.includes("embedUrl.searchParams.set('iv_load_policy', '3')"));
+  assert.ok(html.includes("embedUrl.searchParams.set('fs', '0')"));
+  assert.ok(html.includes("embedUrl.searchParams.set('disablekb', '1')"));
+  assert.ok(html.includes("func: 'unloadModule', args: ['captions']"));
+  assert.ok(html.includes("func: 'unloadModule', args: ['cc']"));
   assert.ok(html.includes("embedUrl.searchParams.set('mute', muteParam)"));
   assert.ok(html.includes("iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin')"));
   assert.ok(

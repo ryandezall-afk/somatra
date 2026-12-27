@@ -7,6 +7,8 @@ import {
   Clock,
   Droplets,
   Dumbbell,
+  Eye,
+  EyeOff,
   Flame,
   Gauge,
   Heart,
@@ -39,6 +41,7 @@ import {
 } from 'lucide-react';
 import { useSomatra } from '../state/SomatraContext';
 import { getNativeHealthPlatformCopy } from '../lib/platform';
+import { scheduleAppViewportSync } from '../lib/viewportSync';
 import {
   formatClockTimer,
   formatDurationLabel,
@@ -174,6 +177,7 @@ export const Screen09ActivePlayer: React.FC = () => {
   const [volume, setVolume] = useState(100);
   const [isMuted, setIsMuted] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [statsVisible, setStatsVisible] = useState(true);
   const [isHoveringControls, setIsHoveringControls] = useState(false);
   const [rpePickerOpen, setRpePickerOpen] = useState(false);
 
@@ -237,7 +241,16 @@ export const Screen09ActivePlayer: React.FC = () => {
     setIsTvMode(false);
     void exitNativeFullscreen();
     setFullscreenState(false);
+    scheduleAppViewportSync();
   }, [setFullscreenState]);
+
+  const handleMinimizeWorkout = useCallback(() => {
+    wasNativeFullscreenRef.current = false;
+    setIsTvMode(false);
+    void exitNativeFullscreen();
+    minimizeWorkout();
+    scheduleAppViewportSync();
+  }, [minimizeWorkout]);
 
   const toggleFullscreen = useCallback(() => {
     if (isFullscreen) {
@@ -261,6 +274,7 @@ export const Screen09ActivePlayer: React.FC = () => {
     void exitNativeFullscreen();
     setFullscreenState(false);
     finishActiveWorkout(session.selectedRpe);
+    scheduleAppViewportSync();
   }, [finishActiveWorkout, session.selectedRpe, setFullscreenState]);
 
   // Keep latest handlers in refs for YT.Player event callbacks
@@ -405,6 +419,7 @@ export const Screen09ActivePlayer: React.FC = () => {
       } else if (wasNativeFullscreenRef.current) {
         wasNativeFullscreenRef.current = false;
         setFullscreenState(false);
+        scheduleAppViewportSync();
       }
     };
     document.addEventListener('fullscreenchange', handleFsChange);
@@ -437,12 +452,13 @@ export const Screen09ActivePlayer: React.FC = () => {
     };
   }, [isFullscreen]);
 
-  // Ensure native fullscreen is cleanly exited if the player screen unmounts
+  // Ensure native fullscreen is cleanly exited & viewport resyncs if the player screen unmounts
   useEffect(() => {
     return () => {
       if (getNativeFullscreenElement()) {
         void exitNativeFullscreen();
       }
+      scheduleAppViewportSync();
     };
   }, []);
 
@@ -587,7 +603,7 @@ export const Screen09ActivePlayer: React.FC = () => {
             </TactileButton>
             <TactileButton
               type="button"
-              onClick={minimizeWorkout}
+              onClick={handleMinimizeWorkout}
               aria-label="Minimize to Mini-Player"
               className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-2xl bg-white/8 px-3 py-2 text-xs font-bold text-slate-200 ring-1 ring-white/12 hover:bg-white/14"
             >
@@ -607,65 +623,87 @@ export const Screen09ActivePlayer: React.FC = () => {
             onMouseMove={revealControls}
             className={
               isFullscreen
-                ? 'fixed inset-0 z-[60] flex h-[100dvh] w-full flex-col overflow-hidden bg-black'
+                ? 'fixed inset-0 z-[60] flex h-[100dvh] w-[100dvw] items-center justify-center overflow-hidden bg-black'
                 : 'relative w-full overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl'
             }
           >
-            <UniversalYouTubePlayer
-              ref={playerRef}
-              videoId={session.video.youtubeVideoId}
-              title={session.video.title}
-              isPlaying={session.isPlaying && !session.isPauseOverlayOpen}
-              isFullscreen={isFullscreen}
-              volume={volume}
-              isMuted={isMuted}
-              isScrubbing={isScrubbing}
-              onReadyChange={setYtReady}
-              onTimeUpdate={handleTimeUpdate}
-              onStateChange={handlePlayerStateChange}
-              onEnded={handleVideoEnded}
+            {/* Symmetrical 16:9 video stage (dead-center with zero safe-area offset in portrait & landscape) */}
+            <div
+              className={
+                isFullscreen
+                  ? 'somatra-video-stage-16x9 relative flex shrink-0 items-center justify-center overflow-hidden bg-black [&_iframe]:!absolute [&_iframe]:!inset-0 [&_iframe]:!h-full [&_iframe]:!w-full'
+                  : 'relative w-full overflow-hidden bg-black [&_iframe]:!absolute [&_iframe]:!inset-0 [&_iframe]:!h-full [&_iframe]:!w-full'
+              }
             >
-              {/* Transparent Tap Layer over video: tap toggles controls & resets 2.5s inactivity timer */}
-              {!session.isPauseOverlayOpen && (
-                <div
-                  onClick={() => {
-                    if (rpePickerOpen) {
-                      setRpePickerOpen(false);
-                      return;
-                    }
-                    if (!session.isPlaying) {
-                      revealControls();
-                      return;
-                    }
-                    if (controlsVisible) {
-                      hideControls();
-                    } else {
-                      revealControls();
-                    }
-                  }}
-                  onDoubleClick={toggleFullscreen}
-                  aria-label="Toggle playback controls"
-                  className="absolute inset-0 z-10 cursor-pointer bg-transparent"
-                />
-              )}
+              <UniversalYouTubePlayer
+                ref={playerRef}
+                videoId={session.video.youtubeVideoId}
+                title={session.video.title}
+                isPlaying={session.isPlaying && !session.isPauseOverlayOpen}
+                isFullscreen={isFullscreen}
+                volume={volume}
+                isMuted={isMuted}
+                isScrubbing={isScrubbing}
+                onReadyChange={setYtReady}
+                onTimeUpdate={handleTimeUpdate}
+                onStateChange={handlePlayerStateChange}
+                onEnded={handleVideoEnded}
+              />
+            </div>
 
-              {/* BIOMETRIC HUD PILLS ANCHORED DIRECTLY ONTO THE VIDEO LAYER (pointer-events-none wrapper) */}
-              {!session.isPauseOverlayOpen && (
-                <div
-                  style={
-                    isFullscreen
-                      ? {
-                          top: 'calc(env(safe-area-inset-top, 0px) + 8px)',
-                          left: 'calc(env(safe-area-inset-left, 0px) + 12px)',
-                          right: 'calc(env(safe-area-inset-right, 0px) + 12px)',
-                        }
-                      : undefined
+            {/* Transparent Tap Layer over stage: tap toggles controls & resets 2.5s inactivity timer */}
+            {!session.isPauseOverlayOpen && (
+              <div
+                onClick={() => {
+                  if (rpePickerOpen) {
+                    setRpePickerOpen(false);
+                    return;
                   }
-                  className={`pointer-events-none absolute z-20 flex items-start justify-between gap-2 ${
-                    isFullscreen ? '' : 'inset-x-3 top-3'
-                  }`}
-                >
-                    {/* Top-Left Compact Glass Pill: Timer + Tappable Effort/RPE */}
+                  if (!session.isPlaying) {
+                    revealControls();
+                    return;
+                  }
+                  if (controlsVisible) {
+                    hideControls();
+                  } else {
+                    revealControls();
+                  }
+                }}
+                onDoubleClick={toggleFullscreen}
+                aria-label="Toggle playback controls"
+                className="absolute inset-0 z-10 cursor-pointer bg-transparent"
+              />
+            )}
+
+            {/* UNIFIED TOP HUD FLEX ROW (Minimize/Close + Timer/RPE left; HR/Calories + Hide/Show Stats right) */}
+            {!session.isPauseOverlayOpen && (
+              <div
+                className={`pointer-events-none absolute inset-x-0 top-0 z-30 flex flex-nowrap items-center justify-between gap-2 ${
+                  isFullscreen
+                    ? 'pt-[calc(env(safe-area-inset-top,0px)+8px)] pl-[max(12px,env(safe-area-inset-left,0px))] pr-[max(12px,env(safe-area-inset-right,0px))]'
+                    : 'px-3 pt-3'
+                }`}
+              >
+                {/* Left Cluster: Minimize/Close button + Timer · RPE pill side-by-side */}
+                <div className="flex min-w-0 flex-nowrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (isFullscreen) {
+                        exitImmersiveFullscreen();
+                      } else {
+                        handleMinimizeWorkout();
+                      }
+                    }}
+                    aria-label={isFullscreen ? 'Exit fullscreen player' : 'Minimize workout player'}
+                    title={isFullscreen ? 'Exit fullscreen' : 'Minimize player'}
+                    className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/12 bg-[#0A0C10]/70 text-white backdrop-blur-md transition hover:border-white/25 hover:bg-[#0A0C10]/85 active:scale-95 [@media(orientation:landscape)]:h-8 [@media(orientation:landscape)]:w-8"
+                  >
+                    <X className="h-4 w-4 [@media(orientation:landscape)]:h-3.5 [@media(orientation:landscape)]:w-3.5" />
+                  </button>
+
+                  {statsVisible && (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -673,30 +711,30 @@ export const Screen09ActivePlayer: React.FC = () => {
                         setRpePickerOpen((open) => !open);
                       }}
                       aria-label={`Adjust Effort and RPE (currently ${session.effortLevel}, RPE ${session.selectedRpe})`}
-                      className="pointer-events-auto flex max-w-[60%] flex-col gap-0.5 rounded-xl border border-white/12 bg-[#0A0C10]/70 px-3 py-1.5 text-left backdrop-blur-md transition hover:border-white/25 hover:bg-[#0A0C10]/85 active:scale-[0.98]"
+                      className="pointer-events-auto flex min-w-0 flex-col gap-0.5 rounded-xl border border-white/12 bg-[#0A0C10]/70 px-2.5 py-1.5 text-left backdrop-blur-md transition hover:border-white/25 hover:bg-[#0A0C10]/85 active:scale-[0.98] sm:px-3 [@media(orientation:landscape)]:flex-row [@media(orientation:landscape)]:items-center [@media(orientation:landscape)]:gap-2 [@media(orientation:landscape)]:px-2.5 [@media(orientation:landscape)]:py-1"
                     >
-                      <div className="flex items-center gap-1.5 font-mono-telemetry">
+                      <div className="flex shrink-0 items-center gap-1 font-mono-telemetry sm:gap-1.5">
                         <Timer
-                          className={`${isTvMode ? 'h-4 w-4 sm:h-5 sm:w-5' : 'h-3.5 w-3.5'} shrink-0 text-[#EF233C]`}
+                          className={`${isTvMode ? 'h-4 w-4 sm:h-5 sm:w-5' : 'h-3.5 w-3.5'} shrink-0 text-[#EF233C] [@media(orientation:landscape)]:h-3.5 [@media(orientation:landscape)]:w-3.5`}
                         />
                         <span
-                          className={`font-black leading-none text-white ${
-                            isTvMode ? 'text-base sm:text-2xl' : 'text-xs sm:text-sm'
-                          }`}
+                          className={`whitespace-nowrap font-black leading-none text-white ${
+                            isTvMode ? 'text-sm sm:text-xl' : 'text-xs sm:text-sm'
+                          } [@media(orientation:landscape)]:text-xs`}
                         >
                           {formatClockTimer(timeMetrics.elapsedSec)}
                         </span>
                         <span
-                          className={`font-semibold leading-none text-white/60 ${
-                            isTvMode ? 'text-xs sm:text-base' : 'text-[10px] sm:text-xs'
-                          }`}
+                          className={`whitespace-nowrap font-semibold leading-none text-white/60 ${
+                            isTvMode ? 'text-xs sm:text-sm' : 'text-[10px] sm:text-xs'
+                          } [@media(orientation:landscape)]:text-[11px]`}
                         >
                           / {formatClockTimer(timeMetrics.totalSec)}
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-1.5 text-[10px] leading-tight sm:text-[11px]">
-                        <div className="flex items-center gap-0.5" aria-label="Effort Intensity">
+                      <div className="flex min-w-0 items-center gap-1 text-[10px] leading-tight sm:gap-1.5 sm:text-[11px] [@media(orientation:landscape)]:border-l [@media(orientation:landscape)]:border-white/15 [@media(orientation:landscape)]:pl-2 [@media(orientation:landscape)]:text-[11px]">
+                        <div className="flex shrink-0 items-center gap-0.5" aria-label="Effort Intensity">
                           {Array.from({ length: burnBarTotal }).map((_, idx) => (
                             <span
                               key={idx}
@@ -712,33 +750,21 @@ export const Screen09ActivePlayer: React.FC = () => {
                           {session.effortLevel}
                         </span>
                         <span className="text-white/40">·</span>
-                        <span className="shrink-0 font-mono-telemetry font-bold text-white/80">
+                        <span className="shrink-0 whitespace-nowrap font-mono-telemetry font-bold text-white/80">
                           RPE {session.selectedRpe}
                         </span>
-                        <span className="ml-0.5 rounded bg-white/10 px-1 py-0.5 text-[8px] font-extrabold uppercase tracking-wider text-white/70">
+                        <span className="ml-0.5 hidden rounded bg-white/10 px-1 py-0.5 text-[8px] font-extrabold uppercase tracking-wider text-white/70 sm:inline">
                           Edit
                         </span>
                       </div>
-
-                      <AnimatePresence>
-                        {justSwitchedVideo && session.queue.length > 1 && (
-                          <motion.div
-                            initial={{ opacity: 0, y: -4 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            exit={{ opacity: 0, y: -4 }}
-                            className="mt-0.5 flex items-center gap-1 text-[10px] font-bold text-[#EF233C]"
-                          >
-                            <ListVideo className="h-3 w-3 shrink-0" />
-                            <span className="truncate">
-                              {session.queueIndex + 1}/{session.queue.length}: {session.video.title}
-                            </span>
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
                     </button>
+                  )}
+                </div>
 
-                    {/* Top-Right Compact Glass Pill: Real BLE BPM or No-Sensor Indicator */}
-                    <div className="flex shrink-0 flex-col items-end gap-0.5 rounded-xl border border-white/10 bg-[#0A0C10]/65 px-3 py-1.5 text-right backdrop-blur-md">
+                {/* Right Cluster: HR · Calories pill + Hide/Show Stats eye button */}
+                <div className="flex shrink-0 flex-nowrap items-center gap-2">
+                  {statsVisible && (
+                    <div className="pointer-events-auto flex shrink-0 flex-col items-end gap-0.5 rounded-xl border border-white/10 bg-[#0A0C10]/65 px-2.5 py-1.5 text-right backdrop-blur-md sm:px-3 [@media(orientation:landscape)]:flex-row [@media(orientation:landscape)]:items-center [@media(orientation:landscape)]:gap-2 [@media(orientation:landscape)]:px-2.5 [@media(orientation:landscape)]:py-1">
                       <div className="flex items-center gap-1.5">
                         <span className="relative flex h-2 w-2 shrink-0">
                           {hasLiveBleHr && (
@@ -751,9 +777,9 @@ export const Screen09ActivePlayer: React.FC = () => {
                           />
                         </span>
                         <span
-                          className={`font-mono-telemetry font-black leading-none text-white ${
-                            isTvMode ? 'text-base sm:text-2xl' : 'text-xs sm:text-sm'
-                          }`}
+                          className={`whitespace-nowrap font-mono-telemetry font-black leading-none text-white ${
+                            isTvMode ? 'text-sm sm:text-xl' : 'text-xs sm:text-sm'
+                          } [@media(orientation:landscape)]:text-xs`}
                         >
                           {hasLiveBleHr && session.liveHrBpm !== null ? (
                             <AnimatedNumber value={session.liveHrBpm} suffix=" BPM" />
@@ -764,8 +790,8 @@ export const Screen09ActivePlayer: React.FC = () => {
                       </div>
 
                       {hasLiveBleHr ? (
-                        <div className="flex items-center gap-1.5 font-mono-telemetry text-[10px] font-bold leading-tight text-amber-300 sm:text-[11px]">
-                          <Flame className="h-3 w-3 text-amber-400" />
+                        <div className="flex items-center gap-1 whitespace-nowrap font-mono-telemetry text-[10px] font-bold leading-tight text-amber-300 sm:gap-1.5 sm:text-[11px] [@media(orientation:landscape)]:border-l [@media(orientation:landscape)]:border-white/15 [@media(orientation:landscape)]:pl-2 [@media(orientation:landscape)]:text-[11px]">
+                          <Flame className="h-3 w-3 shrink-0 text-amber-400" />
                           <AnimatedNumber value={session.liveCalories} suffix=" kcal" />
                           {zoneInfo && (
                             <span
@@ -780,16 +806,69 @@ export const Screen09ActivePlayer: React.FC = () => {
                           )}
                         </div>
                       ) : (
-                        <span className="text-[10px] font-medium leading-tight text-slate-400">
-                          No live HR sensor
+                        <span className="whitespace-nowrap text-[10px] font-medium leading-tight text-slate-400 [@media(orientation:landscape)]:border-l [@media(orientation:landscape)]:border-white/15 [@media(orientation:landscape)]:pl-2">
+                          <span className="sm:hidden">No HR</span>
+                          <span className="hidden sm:inline">No live HR sensor</span>
                         </span>
                       )}
                     </div>
-                </div>
-              )}
-            </UniversalYouTubePlayer>
+                  )}
 
-            {/* AUTO-HIDING FLOATING BOTTOM PLAYBACK DOCK (Fades after 3s of playback; stays visible when paused) */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setStatsVisible((prev) => {
+                        const next = !prev;
+                        if (!next) {
+                          setRpePickerOpen(false);
+                        }
+                        return next;
+                      });
+                    }}
+                    aria-label={statsVisible ? 'Hide workout stats' : 'Show workout stats'}
+                    aria-pressed={statsVisible}
+                    title={statsVisible ? 'Hide stats' : 'Show stats'}
+                    className={`pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border backdrop-blur-md transition active:scale-95 [@media(orientation:landscape)]:h-8 [@media(orientation:landscape)]:w-8 ${
+                      statsVisible
+                        ? 'border-white/12 bg-[#0A0C10]/70 text-white/90 hover:border-white/25 hover:bg-[#0A0C10]/85'
+                        : 'border-white/15 bg-[#0A0C10]/55 text-white/55 hover:border-white/25 hover:text-white'
+                    }`}
+                  >
+                    {statsVisible ? (
+                      <Eye className="h-4 w-4 [@media(orientation:landscape)]:h-3.5 [@media(orientation:landscape)]:w-3.5" />
+                    ) : (
+                      <EyeOff className="h-4 w-4 [@media(orientation:landscape)]:h-3.5 [@media(orientation:landscape)]:w-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Subtle Transition Pill for Multi-Video Queue Switches */}
+            <AnimatePresence>
+              {justSwitchedVideo && session.queue.length > 1 && !session.isPauseOverlayOpen && (
+                <motion.div
+                  initial={{ opacity: 0, y: -6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 ${
+                    isFullscreen
+                      ? 'top-[calc(env(safe-area-inset-top,0px)+54px)] [@media(orientation:landscape)]:top-[calc(env(safe-area-inset-top,0px)+46px)]'
+                      : 'top-16'
+                  }`}
+                >
+                  <div className="flex max-w-xs items-center gap-1.5 rounded-full border border-[#EF233C]/35 bg-[#0A0C10]/80 px-3 py-1 text-[10px] font-bold text-[#EF233C] backdrop-blur-md">
+                    <ListVideo className="h-3 w-3 shrink-0" />
+                    <span className="truncate">
+                      {session.queueIndex + 1}/{session.queue.length}: {session.video.title}
+                    </span>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* AUTO-HIDING BOTTOM PLAYBACK CONTROLS DOCK (Pinned to bottom edge; fades after 2s of playback) */}
             {!session.isPauseOverlayOpen && (
               <div
                 onMouseEnter={() => setIsHoveringControls(true)}
@@ -798,17 +877,10 @@ export const Screen09ActivePlayer: React.FC = () => {
                   e.stopPropagation();
                   revealControls();
                 }}
-                style={
-                  isFullscreen
-                    ? {
-                        paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 8px)',
-                        paddingLeft: 'calc(env(safe-area-inset-left, 0px) + 12px)',
-                        paddingRight: 'calc(env(safe-area-inset-right, 0px) + 12px)',
-                      }
-                    : undefined
-                }
                 className={`absolute inset-x-0 bottom-0 z-30 transition-all duration-300 ${
-                  isFullscreen ? '' : 'pb-0'
+                  isFullscreen
+                    ? 'pb-[calc(env(safe-area-inset-bottom,0px)+10px)] pl-[max(12px,env(safe-area-inset-left,0px))] pr-[max(12px,env(safe-area-inset-right,0px))] [@media(orientation:landscape)]:pb-[max(8px,env(safe-area-inset-bottom,0px))] [@media(orientation:landscape)]:pl-[max(16px,env(safe-area-inset-left,0px))] [@media(orientation:landscape)]:pr-[max(16px,env(safe-area-inset-right,0px))]'
+                    : 'px-2.5 pb-2.5'
                 } ${
                   controlsVisible
                     ? 'pointer-events-auto translate-y-0 opacity-100'
@@ -818,8 +890,8 @@ export const Screen09ActivePlayer: React.FC = () => {
                 <div
                   className={
                     isFullscreen
-                      ? 'mx-auto max-w-3xl space-y-3 rounded-2xl border border-white/10 bg-[#11141B]/90 px-5 py-4 shadow-2xl backdrop-blur-xl [@media(orientation:landscape)_and_(max-height:520px)]:space-y-2 [@media(orientation:landscape)_and_(max-height:520px)]:px-4 [@media(orientation:landscape)_and_(max-height:520px)]:py-3'
-                      : 'mx-2.5 mb-2.5 space-y-2 rounded-2xl border border-white/10 bg-[#11141B]/90 px-4 py-3 shadow-2xl backdrop-blur-xl'
+                      ? 'mx-auto max-w-3xl space-y-2.5 rounded-2xl border border-white/10 bg-[#11141B]/90 px-4 py-3 shadow-2xl backdrop-blur-xl sm:px-5 sm:py-4 [@media(orientation:landscape)]:max-w-2xl [@media(orientation:landscape)]:space-y-1.5 [@media(orientation:landscape)]:px-4 [@media(orientation:landscape)]:py-2'
+                      : 'mx-auto w-full space-y-2 rounded-2xl border border-white/10 bg-[#11141B]/90 px-4 py-3 shadow-2xl backdrop-blur-xl'
                   }
                 >
                   {/* Workout Title / Up-Next & Progress Strip */}
@@ -846,7 +918,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                     <span className="w-11 shrink-0 font-mono-telemetry text-[11px] font-bold text-white">
                       {formatClockTimer(effectiveVideoCurrentTime)}
                     </span>
-                    <div className="relative flex min-h-[28px] flex-1 items-center">
+                    <div className="relative flex min-h-[28px] flex-1 items-center [@media(orientation:landscape)]:min-h-[22px]">
                       <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
                         <div
                           className="h-full rounded-full bg-[#EF233C] shadow-[0_0_10px_rgba(239,35,60,0.55)]"
@@ -895,7 +967,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                         type="button"
                         onClick={handleToggleMute}
                         aria-label={isMuted ? 'Unmute video' : 'Mute video'}
-                        className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/8 text-white ring-1 ring-white/10 transition hover:bg-white/15 [@media(orientation:landscape)_and_(max-height:520px)]:h-9 [@media(orientation:landscape)_and_(max-height:520px)]:w-9"
+                        className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/8 text-white ring-1 ring-white/10 transition hover:bg-white/15 [@media(orientation:landscape)]:h-9 [@media(orientation:landscape)]:w-9"
                       >
                         {isMuted || volume === 0 ? (
                           <VolumeX className="h-4 w-4 text-[#EF233C]" />
@@ -925,7 +997,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                         }}
                         aria-label="Previous video in session"
                         title="Previous video"
-                        className="hidden h-11 w-11 items-center justify-center rounded-xl bg-white/8 text-white ring-1 ring-white/10 transition hover:bg-white/15 disabled:opacity-30 sm:flex [@media(orientation:landscape)_and_(max-height:520px)]:h-9 [@media(orientation:landscape)_and_(max-height:520px)]:w-9"
+                        className="hidden h-11 w-11 items-center justify-center rounded-xl bg-white/8 text-white ring-1 ring-white/10 transition hover:bg-white/15 disabled:opacity-30 sm:flex [@media(orientation:landscape)]:h-9 [@media(orientation:landscape)]:w-9"
                       >
                         <SkipBack className="h-4 w-4" />
                       </button>
@@ -935,7 +1007,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                         onClick={() => handleSkipDelta(-10)}
                         aria-label="Rewind 10 seconds"
                         title="-10s"
-                        className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1 rounded-xl bg-white/8 px-2.5 text-[11px] font-extrabold text-white ring-1 ring-white/10 transition hover:bg-white/15 [@media(orientation:landscape)_and_(max-height:520px)]:h-9"
+                        className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1 rounded-xl bg-white/8 px-2.5 text-[11px] font-extrabold text-white ring-1 ring-white/10 transition hover:bg-white/15 [@media(orientation:landscape)]:h-9"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
                         <span className="hidden xs:inline sm:inline">10s</span>
@@ -954,7 +1026,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                           }
                         }}
                         aria-label={session.isPlaying ? 'Pause workout' : 'Play workout'}
-                        className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EF233C] text-white shadow-lg shadow-[#EF233C]/35 transition hover:bg-[#EF233C]/90 [@media(orientation:landscape)_and_(max-height:520px)]:h-10 [@media(orientation:landscape)_and_(max-height:520px)]:w-10"
+                        className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EF233C] text-white shadow-lg shadow-[#EF233C]/35 transition hover:bg-[#EF233C]/90 [@media(orientation:landscape)]:h-10 [@media(orientation:landscape)]:w-10"
                       >
                         {session.isPlaying ? (
                           <Pause className="h-5 w-5 fill-current" />
@@ -968,7 +1040,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                         onClick={() => handleSkipDelta(10)}
                         aria-label="Forward 10 seconds"
                         title="+10s"
-                        className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1 rounded-xl bg-white/8 px-2.5 text-[11px] font-extrabold text-white ring-1 ring-white/10 transition hover:bg-white/15 [@media(orientation:landscape)_and_(max-height:520px)]:h-9"
+                        className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1 rounded-xl bg-white/8 px-2.5 text-[11px] font-extrabold text-white ring-1 ring-white/10 transition hover:bg-white/15 [@media(orientation:landscape)]:h-9"
                       >
                         <span className="hidden xs:inline sm:inline">10s</span>
                         <RotateCw className="h-3.5 w-3.5" />
@@ -983,7 +1055,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                         }}
                         aria-label="Next video in session"
                         title="Next video"
-                        className="hidden h-11 w-11 items-center justify-center rounded-xl bg-white/8 text-white ring-1 ring-white/10 transition hover:bg-white/15 disabled:opacity-30 sm:flex [@media(orientation:landscape)_and_(max-height:520px)]:h-9 [@media(orientation:landscape)_and_(max-height:520px)]:w-9"
+                        className="hidden h-11 w-11 items-center justify-center rounded-xl bg-white/8 text-white ring-1 ring-white/10 transition hover:bg-white/15 disabled:opacity-30 sm:flex [@media(orientation:landscape)]:h-9 [@media(orientation:landscape)]:w-9"
                       >
                         <SkipForward className="h-4 w-4" />
                       </button>
@@ -999,7 +1071,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                         }}
                         title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
                         aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
-                        className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/8 text-white ring-1 ring-white/10 transition hover:bg-white/15 [@media(orientation:landscape)_and_(max-height:520px)]:h-9 [@media(orientation:landscape)_and_(max-height:520px)]:w-9"
+                        className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/8 text-white ring-1 ring-white/10 transition hover:bg-white/15 [@media(orientation:landscape)]:h-9 [@media(orientation:landscape)]:w-9"
                       >
                         {isFullscreen ? (
                           <Minimize2 className="h-4 w-4" />
@@ -1012,7 +1084,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                         type="button"
                         onClick={handleFinishWorkout}
                         title="End Workout & Save Session"
-                        className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#EF233C]/18 px-3 text-xs font-extrabold text-white ring-1 ring-[#EF233C]/45 transition hover:bg-[#EF233C]/30 [@media(orientation:landscape)_and_(max-height:520px)]:h-9"
+                        className="inline-flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#EF233C]/18 px-3 text-xs font-extrabold text-white ring-1 ring-[#EF233C]/45 transition hover:bg-[#EF233C]/30 [@media(orientation:landscape)]:h-9"
                       >
                         <Square className="h-3.5 w-3.5 fill-[#EF233C] text-[#EF233C]" />
                         <span className="hidden sm:inline">End</span>
@@ -1035,9 +1107,9 @@ export const Screen09ActivePlayer: React.FC = () => {
                   style={
                     isFullscreen
                       ? {
-                          top: 'calc(env(safe-area-inset-top, 0px) + 64px)',
-                          left: 'calc(env(safe-area-inset-left, 0px) + 12px)',
-                          right: 'calc(env(safe-area-inset-right, 0px) + 12px)',
+                          top: 'calc(env(safe-area-inset-top, 0px) + 56px)',
+                          left: 'max(12px, env(safe-area-inset-left, 0px))',
+                          right: 'max(12px, env(safe-area-inset-right, 0px))',
                         }
                       : undefined
                   }

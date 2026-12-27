@@ -457,6 +457,8 @@ export function createYouTubePlayerController(
         playerVars: {
           autoplay: desiredPlaying ? 1 : 0,
           controls: 0,
+          cc_load_policy: 0,
+          iv_load_policy: 3,
           disablekb: 1,
           fs: 0,
           rel: 0,
@@ -473,6 +475,8 @@ export function createYouTubePlayerController(
             callbacks?.onReadyChange?.(true);
 
             try {
+              ev.target.unloadModule?.('captions');
+              ev.target.unloadModule?.('cc');
               const dur = ev.target.getDuration();
               if (Number.isFinite(dur) && dur > 0) {
                 callbacks?.onTimeUpdate?.(0, dur);
@@ -496,6 +500,14 @@ export function createYouTubePlayerController(
           },
           onStateChange: (ev) => {
             if (disposed) return;
+            if (ev.data === 1 || ev.data === 3) {
+              try {
+                ev.target.unloadModule?.('captions');
+                ev.target.unloadModule?.('cc');
+              } catch {
+                // ignore
+              }
+            }
             syncGeometry(false);
             callbacks?.onStateChange?.(ev.data);
             if (ev.data === 0) {
@@ -900,9 +912,17 @@ export const UniversalYouTubePlayer = forwardRef<
       }
     };
 
+    const handleViewportChange = () => {
+      enforceIframeFullBleed(iosProxyIframeRef.current);
+    };
+
     window.addEventListener('message', handleProxyMessage);
+    window.addEventListener('resize', handleViewportChange, { passive: true });
+    window.addEventListener('orientationchange', handleViewportChange, { passive: true });
     return () => {
       window.removeEventListener('message', handleProxyMessage);
+      window.removeEventListener('resize', handleViewportChange);
+      window.removeEventListener('orientationchange', handleViewportChange);
     };
   }, [useIosProxy, videoId]);
 
