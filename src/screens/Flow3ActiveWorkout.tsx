@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Bluetooth,
@@ -92,14 +93,25 @@ interface FullscreenCapableDocument extends Document {
   webkitExitFullscreen?: () => Promise<void> | void;
 }
 
+function isBrowserFullscreenAllowed(): boolean {
+  try {
+    return !Capacitor.isNativePlatform();
+  } catch {
+    return true;
+  }
+}
+
 function getNativeFullscreenElement(): Element | null {
-  if (typeof document === 'undefined') return null;
+  if (typeof document === 'undefined' || !isBrowserFullscreenAllowed()) return null;
   const doc = document as FullscreenCapableDocument;
   return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
 }
 
 async function requestNativeFullscreen(el: HTMLDivElement | null): Promise<boolean> {
-  if (!el) return false;
+  // Never invoke browser Fullscreen API on native iOS/Android Capacitor apps:
+  // use pure CSS fullscreen (`fixed inset-0 z-[60] bg-black`) so Apple's native
+  // `"capacitor://localhost"` banner / X button never appear and safe-area insets stay intact.
+  if (!el || !isBrowserFullscreenAllowed()) return false;
   const target = el as FullscreenCapableElement;
   try {
     if (typeof target.requestFullscreen === 'function') {
@@ -111,13 +123,13 @@ async function requestNativeFullscreen(el: HTMLDivElement | null): Promise<boole
       return true;
     }
   } catch {
-    // Gracefully fall back to CSS `fixed inset-0 z-50` immersive mode on iOS/WebViews
+    // Gracefully fall back to CSS `fixed inset-0 z-[60]` immersive mode
   }
   return false;
 }
 
 async function exitNativeFullscreen(): Promise<void> {
-  if (typeof document === 'undefined') return;
+  if (typeof document === 'undefined' || !isBrowserFullscreenAllowed()) return;
   const doc = document as FullscreenCapableDocument;
   if (!getNativeFullscreenElement()) return;
   try {
@@ -330,6 +342,22 @@ export const Screen09ActivePlayer: React.FC = () => {
     setControlsVisible(true);
     scheduleAutoHide(INTERACTION_AUTO_HIDE_MS);
   }, [scheduleAutoHide]);
+
+  const handleStageTap = useCallback(() => {
+    if (rpePickerOpen) {
+      setRpePickerOpen(false);
+      return;
+    }
+    if (!session.isPlaying) {
+      revealControls();
+      return;
+    }
+    if (controlsVisible) {
+      hideControls();
+    } else {
+      revealControls();
+    }
+  }, [rpePickerOpen, session.isPlaying, controlsVisible, revealControls, hideControls]);
 
   const handlePlayerStateChange = useCallback(
     (playerState: number) => {
@@ -627,12 +655,22 @@ export const Screen09ActivePlayer: React.FC = () => {
                 : 'relative w-full overflow-hidden rounded-3xl border border-white/10 bg-black shadow-2xl'
             }
           >
+            {/* Fullscreen letterbox tap backdrop outside the 16:9 stage */}
+            {isFullscreen && !session.isPauseOverlayOpen && (
+              <div
+                onClick={handleStageTap}
+                onDoubleClick={toggleFullscreen}
+                aria-label="Toggle playback controls"
+                className="absolute inset-0 z-[5] cursor-pointer bg-transparent"
+              />
+            )}
+
             {/* Symmetrical 16:9 video stage (dead-center with zero safe-area offset in portrait & landscape) */}
             <div
               className={
                 isFullscreen
-                  ? 'somatra-video-stage-16x9 relative flex shrink-0 items-center justify-center overflow-hidden bg-black [&_iframe]:!absolute [&_iframe]:!inset-0 [&_iframe]:!h-full [&_iframe]:!w-full'
-                  : 'relative w-full overflow-hidden bg-black [&_iframe]:!absolute [&_iframe]:!inset-0 [&_iframe]:!h-full [&_iframe]:!w-full'
+                  ? 'somatra-video-stage-16x9 relative z-10 flex shrink-0 items-center justify-center overflow-hidden bg-black [&_iframe]:!pointer-events-none [&_iframe]:!absolute [&_iframe]:!inset-0 [&_iframe]:!h-full [&_iframe]:!w-full'
+                  : 'relative z-10 w-full overflow-hidden bg-black [&_iframe]:!pointer-events-none [&_iframe]:!absolute [&_iframe]:!inset-0 [&_iframe]:!h-full [&_iframe]:!w-full'
               }
             >
               <UniversalYouTubePlayer
@@ -649,33 +687,25 @@ export const Screen09ActivePlayer: React.FC = () => {
                 onStateChange={handlePlayerStateChange}
                 onEnded={handleVideoEnded}
               />
+
+              {/* Transparent Tap Layer directly above YouTube iframe inside 16:9 stage */}
+              {!session.isPauseOverlayOpen && (
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleStageTap();
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    toggleFullscreen();
+                  }}
+                  aria-label="Toggle playback controls"
+                  className="absolute inset-0 z-10 cursor-pointer bg-transparent"
+                />
+              )}
             </div>
 
-            {/* Transparent Tap Layer over stage: tap toggles controls & resets 2.5s inactivity timer */}
-            {!session.isPauseOverlayOpen && (
-              <div
-                onClick={() => {
-                  if (rpePickerOpen) {
-                    setRpePickerOpen(false);
-                    return;
-                  }
-                  if (!session.isPlaying) {
-                    revealControls();
-                    return;
-                  }
-                  if (controlsVisible) {
-                    hideControls();
-                  } else {
-                    revealControls();
-                  }
-                }}
-                onDoubleClick={toggleFullscreen}
-                aria-label="Toggle playback controls"
-                className="absolute inset-0 z-10 cursor-pointer bg-transparent"
-              />
-            )}
-
-            {/* UNIFIED TOP HUD FLEX ROW (Minimize/Close + Timer/RPE left; HR/Calories + Hide/Show Stats right) */}
+            {/* UNIFIED TOP HUD FLEX ROW (Auto-hiding Close + Timer/RPE box left; HR/Calories box + Auto-hiding Eye right) */}
             {!session.isPauseOverlayOpen && (
               <div
                 className={`pointer-events-none absolute inset-x-0 top-0 z-30 flex flex-nowrap items-center justify-between gap-2 ${
@@ -684,7 +714,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                     : 'px-3 pt-3'
                 }`}
               >
-                {/* Left Cluster: Minimize/Close button + Timer · RPE pill side-by-side */}
+                {/* Left Cluster: Auto-hiding Minimize/Close button + Compact 2-line Timer/RPE box */}
                 <div className="flex min-w-0 flex-nowrap items-center gap-2">
                   <button
                     type="button"
@@ -697,10 +727,16 @@ export const Screen09ActivePlayer: React.FC = () => {
                       }
                     }}
                     aria-label={isFullscreen ? 'Exit fullscreen player' : 'Minimize workout player'}
+                    aria-hidden={!controlsVisible}
+                    tabIndex={controlsVisible ? 0 : -1}
                     title={isFullscreen ? 'Exit fullscreen' : 'Minimize player'}
-                    className="pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/12 bg-[#0A0C10]/70 text-white backdrop-blur-md transition hover:border-white/25 hover:bg-[#0A0C10]/85 active:scale-95 [@media(orientation:landscape)]:h-8 [@media(orientation:landscape)]:w-8"
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/12 bg-[#0A0C10]/70 text-white backdrop-blur-md transition-all duration-300 hover:border-white/25 hover:bg-[#0A0C10]/85 active:scale-95 ${
+                      controlsVisible
+                        ? 'pointer-events-auto opacity-100'
+                        : 'pointer-events-none opacity-0'
+                    }`}
                   >
-                    <X className="h-4 w-4 [@media(orientation:landscape)]:h-3.5 [@media(orientation:landscape)]:w-3.5" />
+                    <X className="h-4 w-4" />
                   </button>
 
                   {statsVisible && (
@@ -711,29 +747,29 @@ export const Screen09ActivePlayer: React.FC = () => {
                         setRpePickerOpen((open) => !open);
                       }}
                       aria-label={`Adjust Effort and RPE (currently ${session.effortLevel}, RPE ${session.selectedRpe})`}
-                      className="pointer-events-auto flex min-w-0 flex-col gap-0.5 rounded-xl border border-white/12 bg-[#0A0C10]/70 px-2.5 py-1.5 text-left backdrop-blur-md transition hover:border-white/25 hover:bg-[#0A0C10]/85 active:scale-[0.98] sm:px-3 [@media(orientation:landscape)]:flex-row [@media(orientation:landscape)]:items-center [@media(orientation:landscape)]:gap-2 [@media(orientation:landscape)]:px-2.5 [@media(orientation:landscape)]:py-1"
+                      className="pointer-events-auto flex min-w-0 flex-col gap-0.5 rounded-xl border border-white/12 bg-[#0A0C10]/70 px-2.5 py-1.5 text-left backdrop-blur-md transition hover:border-white/25 hover:bg-[#0A0C10]/85 active:scale-[0.98] sm:px-3"
                     >
                       <div className="flex shrink-0 items-center gap-1 font-mono-telemetry sm:gap-1.5">
                         <Timer
-                          className={`${isTvMode ? 'h-4 w-4 sm:h-5 sm:w-5' : 'h-3.5 w-3.5'} shrink-0 text-[#EF233C] [@media(orientation:landscape)]:h-3.5 [@media(orientation:landscape)]:w-3.5`}
+                          className={`${isTvMode ? 'h-4 w-4 sm:h-5 sm:w-5' : 'h-3.5 w-3.5'} shrink-0 text-[#EF233C]`}
                         />
                         <span
                           className={`whitespace-nowrap font-black leading-none text-white ${
                             isTvMode ? 'text-sm sm:text-xl' : 'text-xs sm:text-sm'
-                          } [@media(orientation:landscape)]:text-xs`}
+                          }`}
                         >
                           {formatClockTimer(timeMetrics.elapsedSec)}
                         </span>
                         <span
                           className={`whitespace-nowrap font-semibold leading-none text-white/60 ${
                             isTvMode ? 'text-xs sm:text-sm' : 'text-[10px] sm:text-xs'
-                          } [@media(orientation:landscape)]:text-[11px]`}
+                          }`}
                         >
                           / {formatClockTimer(timeMetrics.totalSec)}
                         </span>
                       </div>
 
-                      <div className="flex min-w-0 items-center gap-1 text-[10px] leading-tight sm:gap-1.5 sm:text-[11px] [@media(orientation:landscape)]:border-l [@media(orientation:landscape)]:border-white/15 [@media(orientation:landscape)]:pl-2 [@media(orientation:landscape)]:text-[11px]">
+                      <div className="flex min-w-0 items-center gap-1 text-[10px] leading-tight sm:gap-1.5 sm:text-[11px]">
                         <div className="flex shrink-0 items-center gap-0.5" aria-label="Effort Intensity">
                           {Array.from({ length: burnBarTotal }).map((_, idx) => (
                             <span
@@ -761,10 +797,10 @@ export const Screen09ActivePlayer: React.FC = () => {
                   )}
                 </div>
 
-                {/* Right Cluster: HR · Calories pill + Hide/Show Stats eye button */}
+                {/* Right Cluster: Compact 2-line HR/Status box + Auto-hiding Hide/Show Stats eye button */}
                 <div className="flex shrink-0 flex-nowrap items-center gap-2">
                   {statsVisible && (
-                    <div className="pointer-events-auto flex shrink-0 flex-col items-end gap-0.5 rounded-xl border border-white/10 bg-[#0A0C10]/65 px-2.5 py-1.5 text-right backdrop-blur-md sm:px-3 [@media(orientation:landscape)]:flex-row [@media(orientation:landscape)]:items-center [@media(orientation:landscape)]:gap-2 [@media(orientation:landscape)]:px-2.5 [@media(orientation:landscape)]:py-1">
+                    <div className="pointer-events-auto flex shrink-0 flex-col items-end gap-0.5 rounded-xl border border-white/10 bg-[#0A0C10]/65 px-2.5 py-1.5 text-right backdrop-blur-md sm:px-3">
                       <div className="flex items-center gap-1.5">
                         <span className="relative flex h-2 w-2 shrink-0">
                           {hasLiveBleHr && (
@@ -779,7 +815,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                         <span
                           className={`whitespace-nowrap font-mono-telemetry font-black leading-none text-white ${
                             isTvMode ? 'text-sm sm:text-xl' : 'text-xs sm:text-sm'
-                          } [@media(orientation:landscape)]:text-xs`}
+                          }`}
                         >
                           {hasLiveBleHr && session.liveHrBpm !== null ? (
                             <AnimatedNumber value={session.liveHrBpm} suffix=" BPM" />
@@ -790,7 +826,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                       </div>
 
                       {hasLiveBleHr ? (
-                        <div className="flex items-center gap-1 whitespace-nowrap font-mono-telemetry text-[10px] font-bold leading-tight text-amber-300 sm:gap-1.5 sm:text-[11px] [@media(orientation:landscape)]:border-l [@media(orientation:landscape)]:border-white/15 [@media(orientation:landscape)]:pl-2 [@media(orientation:landscape)]:text-[11px]">
+                        <div className="flex items-center gap-1 whitespace-nowrap font-mono-telemetry text-[10px] font-bold leading-tight text-amber-300 sm:gap-1.5 sm:text-[11px]">
                           <Flame className="h-3 w-3 shrink-0 text-amber-400" />
                           <AnimatedNumber value={session.liveCalories} suffix=" kcal" />
                           {zoneInfo && (
@@ -806,7 +842,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                           )}
                         </div>
                       ) : (
-                        <span className="whitespace-nowrap text-[10px] font-medium leading-tight text-slate-400 [@media(orientation:landscape)]:border-l [@media(orientation:landscape)]:border-white/15 [@media(orientation:landscape)]:pl-2">
+                        <span className="whitespace-nowrap text-[10px] font-medium leading-tight text-slate-400">
                           <span className="sm:hidden">No HR</span>
                           <span className="hidden sm:inline">No live HR sensor</span>
                         </span>
@@ -825,20 +861,27 @@ export const Screen09ActivePlayer: React.FC = () => {
                         }
                         return next;
                       });
+                      revealControls();
                     }}
                     aria-label={statsVisible ? 'Hide workout stats' : 'Show workout stats'}
                     aria-pressed={statsVisible}
+                    aria-hidden={!controlsVisible}
+                    tabIndex={controlsVisible ? 0 : -1}
                     title={statsVisible ? 'Hide stats' : 'Show stats'}
-                    className={`pointer-events-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border backdrop-blur-md transition active:scale-95 [@media(orientation:landscape)]:h-8 [@media(orientation:landscape)]:w-8 ${
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border backdrop-blur-md transition-all duration-300 active:scale-95 ${
                       statsVisible
                         ? 'border-white/12 bg-[#0A0C10]/70 text-white/90 hover:border-white/25 hover:bg-[#0A0C10]/85'
                         : 'border-white/15 bg-[#0A0C10]/55 text-white/55 hover:border-white/25 hover:text-white'
+                    } ${
+                      controlsVisible
+                        ? 'pointer-events-auto opacity-100'
+                        : 'pointer-events-none opacity-0'
                     }`}
                   >
                     {statsVisible ? (
-                      <Eye className="h-4 w-4 [@media(orientation:landscape)]:h-3.5 [@media(orientation:landscape)]:w-3.5" />
+                      <Eye className="h-4 w-4" />
                     ) : (
-                      <EyeOff className="h-4 w-4 [@media(orientation:landscape)]:h-3.5 [@media(orientation:landscape)]:w-3.5" />
+                      <EyeOff className="h-4 w-4" />
                     )}
                   </button>
                 </div>
@@ -854,7 +897,7 @@ export const Screen09ActivePlayer: React.FC = () => {
                   exit={{ opacity: 0, y: -6 }}
                   className={`pointer-events-none absolute inset-x-0 z-20 flex justify-center px-4 ${
                     isFullscreen
-                      ? 'top-[calc(env(safe-area-inset-top,0px)+54px)] [@media(orientation:landscape)]:top-[calc(env(safe-area-inset-top,0px)+46px)]'
+                      ? 'top-[calc(env(safe-area-inset-top,0px)+58px)]'
                       : 'top-16'
                   }`}
                 >
