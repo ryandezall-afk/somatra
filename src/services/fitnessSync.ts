@@ -529,7 +529,11 @@ export async function fetchDailyWellnessFromSupabase(
     .eq('wellness_date', wellnessDate)
     .maybeSingle();
 
-  if (error || !data) return null;
+  if (error) {
+    console.error('[SomatraSync] Failed to fetch fitness_daily_wellness:', error);
+    return null;
+  }
+  if (!data) return null;
 
   return {
     wellnessDate: String(data.wellness_date),
@@ -574,7 +578,7 @@ export async function syncDailyWellnessToSupabase(
     .upsert(payload, { onConflict: 'user_id,wellness_date' });
 
   if (error) {
-    console.warn('[SomatraSync] Failed to upsert fitness_daily_wellness:', error.message);
+    console.error('[SomatraSync] Failed to upsert fitness_daily_wellness:', error);
   }
   return !error;
 }
@@ -592,9 +596,14 @@ export async function fetchManualSleepLogFromSupabase(
     .select('*')
     .eq('user_id', session.user.id)
     .eq('session_date', sessionDate)
+    .eq('is_manual', true)
     .maybeSingle();
 
-  if (error || !data) return null;
+  if (error) {
+    console.error('[SomatraSync] Failed to fetch manual fitness_sleep_sessions:', error);
+    return null;
+  }
+  if (!data) return null;
 
   const ratingRaw = Number(data.subjective_rating) || Math.max(1, Math.min(5, Math.round((Number(data.sleep_score) || 60) / 20)));
   return {
@@ -623,7 +632,11 @@ export async function fetchManualSleepLogsFromSupabase(
     .order('session_date', { ascending: false })
     .limit(days);
 
-  if (error || !data) return null;
+  if (error) {
+    console.error('[SomatraSync] Failed to fetch manual sleep logs from fitness_sleep_sessions:', error);
+    return null;
+  }
+  if (!data) return null;
 
   const result: Record<string, ManualSleepLog> = {};
   for (const row of data) {
@@ -666,14 +679,355 @@ export async function syncManualSleepLogToSupabase(log: ManualSleepLog): Promise
   );
 
   if (error) {
-    console.warn('[SomatraSync] Failed to upsert manual fitness_sleep_sessions:', error.message);
+    console.error('[SomatraSync] Failed to upsert manual fitness_sleep_sessions:', error);
   }
   return !error;
 }
 
 // ============================================================================
+// CROSS-DEVICE MERGE HELPERS (Non-Destructive Cloud <-> Local Reconciliation)
+// ============================================================================
+
+const VALID_SLEEP_STAGES = new Set<SleepStageType>(['Awake', 'REM', 'Core', 'Deep']);
+
+function parseSleepStagesArray(raw: unknown): SleepStageSegment[] {
+  let candidate: unknown = raw;
+  if (typeof candidate === 'string') {
+    try {
+      candidate = JSON.parse(candidate);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(candidate)) return [];
+
+  const normalized: SleepStageSegment[] = [];
+  for (const item of candidate) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const rawStage = String(obj.stage ?? '');
+    if (!VALID_SLEEP_STAGES.has(rawStage as SleepStageType)) continue;
+    const durationMin = Math.max(0, Math.round(Number(obj.durationMin) || 0));
+    if (durationMin <= 0) continue;
+    const startHourOffset = Math.max(0, Number(obj.startHourOffset) || 0);
+    normalized.push({
+      startHourOffset,
+      durationMin,
+      stage: rawStage as SleepStageType,
+    });
+  }
+
+  return normalized.sort((a, b) => a.startHourOffset - b.startHourOffset);
+}
+
+function parseNumericCurve(raw: unknown): number[] {
+  let candidate: unknown = raw;
+  if (typeof candidate === 'string') {
+    try {
+      candidate = JSON.parse(candidate);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(candidate)) return [];
+  return candidate
+    .map((v) => Number(v))
+    .filter((v) => Number.isFinite(v) && v > 0);
+}
+
+function computeStageTotalsFromHypnogram(
+  hypnogram: SleepStageSegment[]
+): Record<SleepStageType, number> {
+  const totals: Record<SleepStageType, number> = {
+    Awake: 0,
+    REM: 0,
+    Core: 0,
+    Deep: 0,
+  };
+  for (const seg of hypnogram) {
+    if (seg && seg.stage in totals) {
+      totals[seg.stage] += Math.max(0, Number(seg.durationMin) || 0);
+    }
+  }
+  return totals;
+}
+
+/**
+ * Returns true when a sleep session carries genuine multi-stage architecture
+ * (not an empty hypnogram or a single generic `inBed` -> `Core` fallback block).
+ */
+export function hasGranularSleepStages(session: SleepSessionTelemetry | null | undefined): boolean {
+  if (!session || !Array.isArray(session.hypnogram) || session.hypnogram.length === 0) {
+    return false;
+  }
+  const distinct = new Set(session.hypnogram.map((seg) => seg.stage));
+  if (distinct.size >= 2) return true;
+  return (
+    session.stageTotalsMin.Deep > 0 ||
+    session.stageTotalsMin.REM > 0 ||
+    session.stageTotalsMin.Awake > 0 ||
+    session.hypnogram.length > 1
+  );
+}
+
+function computeSleepRichnessScore(session: SleepSessionTelemetry): number {
+  let score = 0;
+  if (hasGranularSleepStages(session)) score += 1000;
+  score += Math.min(200, session.hypnogram.length * 10);
+  if (session.totalDurationMin > 0) score += 100;
+  if (session.avgHr > 0) score += 25;
+  if (session.lowestHr > 0) score += 15;
+  if (session.avgSpo2 > 0) score += 20;
+  if ((session.avgHrvMs ?? 0) > 0) score += 20;
+  if ((session.respiratoryRate ?? 0) > 0) score += 15;
+  if (session.overnightHrCurve.length >= 2) score += 10;
+  if (session.overnightSpo2Curve.length >= 2) score += 10;
+  return score;
+}
+
+/**
+ * Non-destructively merges two sleep sessions.
+ * - For different dates, returns the newer `sessionDate`.
+ * - For the same date, preserves granular sleep stages/hypnogram and richer overnight
+ *   biometrics so an empty or stage-less local sync never wipes cloud stages.
+ */
+export function mergeSleepSessionTelemetry(
+  existing: SleepSessionTelemetry | null | undefined,
+  incoming: SleepSessionTelemetry | null | undefined
+): SleepSessionTelemetry | null {
+  if (!existing) return incoming ?? null;
+  if (!incoming) return existing;
+
+  if (incoming.sessionDate !== existing.sessionDate) {
+    return incoming.sessionDate > existing.sessionDate ? incoming : existing;
+  }
+
+  const existingRichness = computeSleepRichnessScore(existing);
+  const incomingRichness = computeSleepRichnessScore(incoming);
+  const primary = incomingRichness >= existingRichness ? incoming : existing;
+  const secondary = primary === incoming ? existing : incoming;
+
+  const existingHasGranular = hasGranularSleepStages(existing);
+  const incomingHasGranular = hasGranularSleepStages(incoming);
+
+  let hypnogram: SleepStageSegment[];
+  let stageTotalsMin: Record<SleepStageType, number>;
+  if (incomingHasGranular && !existingHasGranular) {
+    hypnogram = incoming.hypnogram;
+    stageTotalsMin = incoming.stageTotalsMin;
+  } else if (existingHasGranular && !incomingHasGranular) {
+    hypnogram = existing.hypnogram;
+    stageTotalsMin = existing.stageTotalsMin;
+  } else if (incoming.hypnogram.length > existing.hypnogram.length) {
+    hypnogram = incoming.hypnogram;
+    stageTotalsMin = incoming.stageTotalsMin;
+  } else if (existing.hypnogram.length > incoming.hypnogram.length) {
+    hypnogram = existing.hypnogram;
+    stageTotalsMin = existing.stageTotalsMin;
+  } else {
+    hypnogram = primary.hypnogram;
+    stageTotalsMin = primary.stageTotalsMin;
+  }
+
+  const pickLabel = (a: string, b: string): string =>
+    a && a !== '—' ? a : b && b !== '—' ? b : '—';
+
+  return {
+    sessionDate: primary.sessionDate,
+    bedtimeLabel: pickLabel(primary.bedtimeLabel, secondary.bedtimeLabel),
+    wakeTimeLabel: pickLabel(primary.wakeTimeLabel, secondary.wakeTimeLabel),
+    sleepScore: primary.sleepScore > 0 ? primary.sleepScore : secondary.sleepScore,
+    totalDurationMin: Math.max(primary.totalDurationMin, secondary.totalDurationMin),
+    efficiencyPct: primary.efficiencyPct > 0 ? primary.efficiencyPct : secondary.efficiencyPct,
+    avgHr: primary.avgHr > 0 ? primary.avgHr : secondary.avgHr,
+    lowestHr: primary.lowestHr > 0 ? primary.lowestHr : secondary.lowestHr,
+    hrDipMinuteOffset:
+      primary.hrDipMinuteOffset > 0 ? primary.hrDipMinuteOffset : secondary.hrDipMinuteOffset,
+    avgSpo2: primary.avgSpo2 > 0 ? primary.avgSpo2 : secondary.avgSpo2,
+    avgHrvMs:
+      (primary.avgHrvMs ?? 0) > 0
+        ? primary.avgHrvMs
+        : (secondary.avgHrvMs ?? 0) > 0
+          ? secondary.avgHrvMs
+          : undefined,
+    respiratoryRate:
+      (primary.respiratoryRate ?? 0) > 0
+        ? primary.respiratoryRate
+        : (secondary.respiratoryRate ?? 0) > 0
+          ? secondary.respiratoryRate
+          : undefined,
+    breathingDisturbancesPerHr:
+      primary.breathingDisturbancesPerHr > 0
+        ? primary.breathingDisturbancesPerHr
+        : secondary.breathingDisturbancesPerHr,
+    stageTotalsMin,
+    hypnogram,
+    overnightHrCurve:
+      primary.overnightHrCurve.length >= secondary.overnightHrCurve.length
+        ? primary.overnightHrCurve
+        : secondary.overnightHrCurve,
+    overnightSpo2Curve:
+      primary.overnightSpo2Curve.length >= secondary.overnightSpo2Curve.length
+        ? primary.overnightSpo2Curve
+        : secondary.overnightSpo2Curve,
+    flags: primary.flags.length >= secondary.flags.length ? primary.flags : secondary.flags,
+  };
+}
+
+/**
+ * Merges two date-keyed wearable sleep session maps non-destructively per date.
+ */
+export function mergeWearableSleepSessionMaps(
+  existingMap: Record<string, SleepSessionTelemetry>,
+  incomingMap: Record<string, SleepSessionTelemetry> | null | undefined
+): Record<string, SleepSessionTelemetry> {
+  if (!incomingMap || Object.keys(incomingMap).length === 0) {
+    return existingMap;
+  }
+  const merged: Record<string, SleepSessionTelemetry> = { ...existingMap };
+  for (const [dateKey, incoming] of Object.entries(incomingMap)) {
+    const resolved = mergeSleepSessionTelemetry(merged[dateKey], incoming);
+    if (resolved) {
+      merged[dateKey] = resolved;
+    }
+  }
+  return merged;
+}
+
+/**
+ * Picks the most recent wearable sleep session across existing state, incoming latest,
+ * and a merged session map without ever downgrading newer or richer cloud sleep data.
+ */
+export function pickLatestWearableSleep(
+  existing: SleepSessionTelemetry | null | undefined,
+  incoming: SleepSessionTelemetry | null | undefined,
+  extraSessions?: Record<string, SleepSessionTelemetry> | null
+): SleepSessionTelemetry | null {
+  let best = mergeSleepSessionTelemetry(existing, incoming);
+  if (extraSessions) {
+    for (const candidate of Object.values(extraSessions)) {
+      best = mergeSleepSessionTelemetry(best, candidate);
+    }
+  }
+  return best;
+}
+
+/**
+ * Non-destructively merges two health vitals snapshots.
+ * - Keeps the newer `recordedDate`.
+ * - On the same date, preserves non-zero metrics from both devices so a sparse local
+ *   sync never zeroes out cloud HRV, RHR, SpO2, VO2 Max, or Respiratory Rate.
+ */
+export function mergeHealthVitalsSnapshots(
+  existing: HealthVitalsSnapshot | null | undefined,
+  incoming: HealthVitalsSnapshot | null | undefined
+): HealthVitalsSnapshot | null {
+  if (!existing) return incoming ?? null;
+  if (!incoming) return existing;
+
+  if (incoming.recordedDate < existing.recordedDate) {
+    return existing;
+  }
+  if (incoming.recordedDate > existing.recordedDate) {
+    return {
+      ...incoming,
+      hrvTrend7d:
+        incoming.hrvTrend7d.length >= 2
+          ? incoming.hrvTrend7d
+          : existing.hrvTrend7d.length > 0
+            ? existing.hrvTrend7d
+            : incoming.hrvTrend7d,
+    };
+  }
+
+  const pickPositive = (a: number, b: number): number => (a > 0 ? a : b > 0 ? b : 0);
+  const pickNonZero = (a: number, b: number): number => (a !== 0 ? a : b);
+  const pickEcg = (a: string, b: string): string =>
+    a && a !== 'No ECG recorded' ? a : b || a || 'No ECG recorded';
+
+  return {
+    recordedDate: incoming.recordedDate,
+    readinessScore: pickPositive(incoming.readinessScore, existing.readinessScore),
+    strainScore: pickPositive(incoming.strainScore, existing.strainScore),
+    hrvMs: pickPositive(incoming.hrvMs, existing.hrvMs),
+    hrvBaselineMs: pickPositive(incoming.hrvBaselineMs, existing.hrvBaselineMs),
+    restingHr: pickPositive(incoming.restingHr, existing.restingHr),
+    spo2Pct: pickPositive(incoming.spo2Pct, existing.spo2Pct),
+    wristTempDeltaC: pickNonZero(incoming.wristTempDeltaC, existing.wristTempDeltaC),
+    vo2Max: pickPositive(incoming.vo2Max, existing.vo2Max),
+    respiratoryRate: pickPositive(incoming.respiratoryRate, existing.respiratoryRate),
+    stressEdaScore: pickPositive(incoming.stressEdaScore, existing.stressEdaScore),
+    ecgStatus: pickEcg(incoming.ecgStatus, existing.ecgStatus),
+    hrvTrend7d:
+      incoming.hrvTrend7d.length >= existing.hrvTrend7d.length
+        ? incoming.hrvTrend7d
+        : existing.hrvTrend7d,
+  };
+}
+
+/**
+ * Non-destructively merges two daily wellness snapshots for the same date, keeping the
+ * higher step count, distance, active calories, hydration, and mindful minutes.
+ */
+export function mergeDailyWellnessSnapshots(
+  existing: DailyWellnessSnapshot | null | undefined,
+  incoming: DailyWellnessSnapshot | null | undefined
+): DailyWellnessSnapshot | null {
+  if (!existing) return incoming ?? null;
+  if (!incoming) return existing;
+
+  if (incoming.wellnessDate < existing.wellnessDate) {
+    return existing;
+  }
+  if (incoming.wellnessDate > existing.wellnessDate) {
+    return incoming;
+  }
+
+  const steps = Math.max(existing.steps, incoming.steps);
+  return {
+    wellnessDate: incoming.wellnessDate,
+    steps,
+    stepGoal: incoming.stepGoal || existing.stepGoal || 10000,
+    distanceKm: Math.max(existing.distanceKm, incoming.distanceKm),
+    activeCalories: Math.max(existing.activeCalories, incoming.activeCalories),
+    hydrationMl: Math.max(existing.hydrationMl, incoming.hydrationMl),
+    hydrationGoalMl: incoming.hydrationGoalMl || existing.hydrationGoalMl || 2500,
+    mindfulMinutes: Math.max(existing.mindfulMinutes, incoming.mindfulMinutes),
+    mindfulGoalMin: incoming.mindfulGoalMin || existing.mindfulGoalMin || 15,
+    weightKg: incoming.weightKg ?? existing.weightKg ?? null,
+    hrAlerts:
+      incoming.hrAlerts.length >= existing.hrAlerts.length
+        ? incoming.hrAlerts
+        : existing.hrAlerts,
+  };
+}
+
+// ============================================================================
 // REAL WEARABLE VITALS & SLEEP SESSIONS (Supabase `fitness_health_vitals` / `fitness_sleep_sessions`)
 // ============================================================================
+
+function mapHealthVitalsRow(
+  row: Record<string, unknown>,
+  hrvTrend7d: number[],
+  hrvBaselineMs: number
+): HealthVitalsSnapshot {
+  const hrvMs = row.hrv_ms != null ? Math.round(Number(row.hrv_ms)) : 0;
+  return {
+    recordedDate: String(row.recorded_date),
+    readinessScore: row.readiness_score != null ? Number(row.readiness_score) : 0,
+    strainScore: row.strain_score != null ? Number(row.strain_score) : 0,
+    hrvMs,
+    hrvBaselineMs: hrvBaselineMs || hrvMs,
+    restingHr: row.resting_hr != null ? Number(row.resting_hr) : 0,
+    spo2Pct: row.spo2_pct != null ? Number(row.spo2_pct) : 0,
+    wristTempDeltaC: row.wrist_temp_delta_c != null ? Number(row.wrist_temp_delta_c) : 0,
+    vo2Max: row.vo2_max != null ? Number(row.vo2_max) : 0,
+    respiratoryRate: row.respiratory_rate != null ? Number(row.respiratory_rate) : 0,
+    stressEdaScore: row.stress_eda_score != null ? Number(row.stress_eda_score) : 0,
+    ecgStatus: row.ecg_status ? String(row.ecg_status) : 'No ECG recorded',
+    hrvTrend7d: hrvTrend7d.length >= 2 ? hrvTrend7d : hrvMs > 0 ? [hrvMs] : [],
+  };
+}
 
 export async function fetchLatestHealthVitalsFromSupabase(
   wearableProvider?: WearableProviderId
@@ -688,7 +1042,8 @@ export async function fetchLatestHealthVitalsFromSupabase(
     .select('*')
     .eq('user_id', session.user.id)
     .order('recorded_date', { ascending: false })
-    .limit(7);
+    .order('updated_at', { ascending: false })
+    .limit(14);
 
   if (wearableProvider) {
     query = query.eq('wearable_provider', wearableProvider);
@@ -696,38 +1051,40 @@ export async function fetchLatestHealthVitalsFromSupabase(
 
   const { data, error } = await query;
   if (error) {
-    console.warn('[SomatraSync] Failed to fetch fitness_health_vitals:', error.message);
+    console.error('[SomatraSync] Failed to fetch fitness_health_vitals:', error);
     return null;
   }
   if (!data || data.length === 0) return null;
 
-  const latest = data[0];
-  const hrvValues = data
-    .map((r) => (r.hrv_ms != null ? Number(r.hrv_ms) : null))
-    .filter((v): v is number => v !== null && !Number.isNaN(v))
-    .reverse();
+  const hrvByDate = new Map<string, number>();
+  for (const r of data) {
+    const dateKey = String(r.recorded_date);
+    const val = r.hrv_ms != null ? Number(r.hrv_ms) : 0;
+    if (Number.isFinite(val) && val > 0 && !hrvByDate.has(dateKey)) {
+      hrvByDate.set(dateKey, Math.round(val));
+    }
+  }
+  const hrvValues = Array.from(hrvByDate.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(-7)
+    .map(([, v]) => v);
 
-  const hrvMs = latest.hrv_ms != null ? Math.round(Number(latest.hrv_ms)) : 0;
   const hrvBaselineMs =
     hrvValues.length > 0
       ? Math.round(hrvValues.reduce((acc, v) => acc + v, 0) / hrvValues.length)
-      : hrvMs;
+      : 0;
 
-  return {
-    recordedDate: String(latest.recorded_date),
-    readinessScore: latest.readiness_score != null ? Number(latest.readiness_score) : 0,
-    strainScore: latest.strain_score != null ? Number(latest.strain_score) : 0,
-    hrvMs,
-    hrvBaselineMs,
-    restingHr: latest.resting_hr != null ? Number(latest.resting_hr) : 0,
-    spo2Pct: latest.spo2_pct != null ? Number(latest.spo2_pct) : 0,
-    wristTempDeltaC: latest.wrist_temp_delta_c != null ? Number(latest.wrist_temp_delta_c) : 0,
-    vo2Max: latest.vo2_max != null ? Number(latest.vo2_max) : 0,
-    respiratoryRate: latest.respiratory_rate != null ? Number(latest.respiratory_rate) : 0,
-    stressEdaScore: latest.stress_eda_score != null ? Number(latest.stress_eda_score) : 0,
-    ecgStatus: latest.ecg_status ? String(latest.ecg_status) : 'No ECG recorded',
-    hrvTrend7d: hrvValues.length >= 2 ? hrvValues : hrvMs > 0 ? [hrvMs] : [],
-  };
+  const latestDate = String(data[0].recorded_date);
+  const latestDateRows = data.filter((r) => String(r.recorded_date) === latestDate);
+
+  // Merge all provider rows for the latest date so Android + iOS snapshots combine non-destructively
+  let merged: HealthVitalsSnapshot | null = null;
+  for (const row of latestDateRows.reverse()) {
+    const mapped = mapHealthVitalsRow(row as Record<string, unknown>, hrvValues, hrvBaselineMs);
+    merged = mergeHealthVitalsSnapshots(merged, mapped);
+  }
+
+  return merged;
 }
 
 export async function syncHealthVitalsToSupabase(
@@ -739,48 +1096,86 @@ export async function syncHealthVitalsToSupabase(
   const session = await getSession();
   if (!session?.user?.id) return false;
 
-  const { error } = await supabase.from('fitness_health_vitals').upsert(
-    {
-      user_id: session.user.id,
-      recorded_date: vitals.recordedDate,
-      hrv_ms: vitals.hrvMs,
-      resting_hr: vitals.restingHr,
-      spo2_pct: vitals.spo2Pct,
-      wrist_temp_delta_c: vitals.wristTempDeltaC,
-      vo2_max: vitals.vo2Max,
-      respiratory_rate: vitals.respiratoryRate,
-      stress_eda_score: vitals.stressEdaScore,
-      ecg_status: vitals.ecgStatus,
-      wearable_provider: wearableProvider,
-    },
-    { onConflict: 'user_id,recorded_date,wearable_provider' }
-  );
+  const fullPayload = {
+    user_id: session.user.id,
+    recorded_date: vitals.recordedDate,
+    readiness_score: vitals.readinessScore > 0 ? Math.round(vitals.readinessScore) : null,
+    strain_score: vitals.strainScore > 0 ? Number(vitals.strainScore.toFixed(1)) : null,
+    hrv_ms: vitals.hrvMs,
+    resting_hr: vitals.restingHr,
+    spo2_pct: vitals.spo2Pct,
+    wrist_temp_delta_c: vitals.wristTempDeltaC,
+    vo2_max: vitals.vo2Max,
+    respiratory_rate: vitals.respiratoryRate,
+    stress_eda_score: vitals.stressEdaScore,
+    ecg_status: vitals.ecgStatus,
+    wearable_provider: wearableProvider,
+  };
+
+  let { error } = await supabase
+    .from('fitness_health_vitals')
+    .upsert(fullPayload, { onConflict: 'user_id,recorded_date,wearable_provider' });
+
+  // Graceful fallback if optional `readiness_score` / `strain_score` columns aren't migrated yet
+  if (
+    error &&
+    (error.message.includes('readiness_score') || error.message.includes('strain_score'))
+  ) {
+    const { readiness_score: _r, strain_score: _s, ...legacyPayload } = fullPayload;
+    const retry = await supabase
+      .from('fitness_health_vitals')
+      .upsert(legacyPayload, { onConflict: 'user_id,recorded_date,wearable_provider' });
+    error = retry.error;
+  }
 
   if (error) {
-    console.warn('[SomatraSync] Failed to upsert fitness_health_vitals:', error.message);
+    console.error('[SomatraSync] Failed to upsert fitness_health_vitals:', error);
   }
   return !error;
 }
 
-function mapWearableSleepRow(row: Record<string, unknown>): SleepSessionTelemetry {
-  const hypnogram: SleepStageSegment[] = Array.isArray(row.stages)
-    ? (row.stages as SleepStageSegment[])
-    : [];
-  const stageTotalsMin: Record<SleepStageType, number> = {
-    Awake: 0,
-    REM: 0,
-    Core: 0,
-    Deep: 0,
+export function serializeWearableSleepForSupabase(
+  sleep: SleepSessionTelemetry,
+  userId: string,
+  wearableProvider: WearableProviderId
+): Record<string, unknown> {
+  const cleanStages: SleepStageSegment[] = parseSleepStagesArray(sleep.hypnogram);
+  return {
+    user_id: userId,
+    session_date: sleep.sessionDate,
+    sleep_score: Math.max(0, Math.min(100, Math.round(sleep.sleepScore || 0))),
+    total_duration_min: Math.max(0, Math.round(sleep.totalDurationMin || 0)),
+    efficiency_pct: Math.max(0, Math.min(100, Number(sleep.efficiencyPct || 0))),
+    avg_hr: sleep.avgHr > 0 ? sleep.avgHr : null,
+    lowest_hr: sleep.lowestHr > 0 ? sleep.lowestHr : null,
+    avg_spo2: sleep.avgSpo2 > 0 ? sleep.avgSpo2 : null,
+    avg_hrv_ms: sleep.avgHrvMs && sleep.avgHrvMs > 0 ? sleep.avgHrvMs : null,
+    respiratory_rate:
+      sleep.respiratoryRate && sleep.respiratoryRate > 0 ? sleep.respiratoryRate : null,
+    hr_dip_minute_offset: Math.max(0, Math.round(sleep.hrDipMinuteOffset || 0)),
+    overnight_hr_curve: sleep.overnightHrCurve ?? [],
+    overnight_spo2_curve: sleep.overnightSpo2Curve ?? [],
+    stages: cleanStages,
+    flags: Array.isArray(sleep.flags) ? sleep.flags : [],
+    wearable_provider: wearableProvider,
+    bedtime_label: sleep.bedtimeLabel,
+    wake_time_label: sleep.wakeTimeLabel,
+    is_manual: false,
   };
-  for (const seg of hypnogram) {
-    if (seg && seg.stage in stageTotalsMin) {
-      stageTotalsMin[seg.stage] += Number(seg.durationMin) || 0;
-    }
-  }
+}
+
+export function mapWearableSleepRow(row: Record<string, unknown>): SleepSessionTelemetry {
+  const hypnogram = parseSleepStagesArray(row.stages);
+  const stageTotalsMin = computeStageTotalsFromHypnogram(hypnogram);
 
   const avgHr = row.avg_hr != null ? Number(row.avg_hr) : 0;
   const lowestHr = row.lowest_hr != null ? Number(row.lowest_hr) : avgHr;
   const avgSpo2 = row.avg_spo2 != null ? Number(row.avg_spo2) : 0;
+  const avgHrvRaw = row.avg_hrv_ms != null ? Number(row.avg_hrv_ms) : 0;
+  const respRaw = row.respiratory_rate != null ? Number(row.respiratory_rate) : 0;
+  const hrDipRaw = row.hr_dip_minute_offset != null ? Number(row.hr_dip_minute_offset) : 0;
+  const storedHrCurve = parseNumericCurve(row.overnight_hr_curve);
+  const storedSpo2Curve = parseNumericCurve(row.overnight_spo2_curve);
 
   return {
     sessionDate: String(row.session_date),
@@ -791,13 +1186,26 @@ function mapWearableSleepRow(row: Record<string, unknown>): SleepSessionTelemetr
     efficiencyPct: Number(row.efficiency_pct) || 0,
     avgHr,
     lowestHr,
-    hrDipMinuteOffset: 0,
+    hrDipMinuteOffset: Number.isFinite(hrDipRaw) && hrDipRaw > 0 ? Math.round(hrDipRaw) : 0,
     avgSpo2,
+    avgHrvMs: Number.isFinite(avgHrvRaw) && avgHrvRaw > 0 ? Math.round(avgHrvRaw) : undefined,
+    respiratoryRate:
+      Number.isFinite(respRaw) && respRaw > 0 ? Number(respRaw.toFixed(1)) : undefined,
     breathingDisturbancesPerHr: 0,
     stageTotalsMin,
     hypnogram,
-    overnightHrCurve: avgHr > 0 && lowestHr > 0 ? [avgHr, lowestHr, avgHr] : [],
-    overnightSpo2Curve: avgSpo2 > 0 ? [avgSpo2, avgSpo2] : [],
+    overnightHrCurve:
+      storedHrCurve.length >= 2
+        ? storedHrCurve
+        : avgHr > 0 && lowestHr > 0
+          ? [avgHr, lowestHr, avgHr]
+          : [],
+    overnightSpo2Curve:
+      storedSpo2Curve.length >= 2
+        ? storedSpo2Curve
+        : avgSpo2 > 0
+          ? [avgSpo2, avgSpo2]
+          : [],
     flags: Array.isArray(row.flags) ? (row.flags as SleepPatternFlag[]) : [],
   };
 }
@@ -824,13 +1232,20 @@ export async function fetchWearableSleepSessionsFromSupabase(
   }
 
   const { data, error } = await query;
-  if (error || !data) return null;
+  if (error) {
+    console.error('[SomatraSync] Failed to fetch wearable sleep sessions from fitness_sleep_sessions:', error);
+    return null;
+  }
+  if (!data) return null;
 
   const result: Record<string, SleepSessionTelemetry> = {};
   for (const row of data) {
     if (row.is_manual === true) continue;
     const mapped = mapWearableSleepRow(row as Record<string, unknown>);
-    result[mapped.sessionDate] = mapped;
+    const merged = mergeSleepSessionTelemetry(result[mapped.sessionDate], mapped);
+    if (merged) {
+      result[mapped.sessionDate] = merged;
+    }
   }
   return result;
 }
@@ -857,7 +1272,7 @@ export async function fetchLatestWearableSleepFromSupabase(
 
   const { data, error } = await query;
   if (error) {
-    console.warn('[SomatraSync] Failed to fetch wearable fitness_sleep_sessions:', error.message);
+    console.error('[SomatraSync] Failed to fetch latest wearable fitness_sleep_sessions:', error);
     return null;
   }
   const row = data?.[0];
@@ -874,28 +1289,41 @@ export async function syncWearableSleepToSupabase(
   const session = await getSession();
   if (!session?.user?.id) return false;
 
-  const { error } = await supabase.from('fitness_sleep_sessions').upsert(
-    {
-      user_id: session.user.id,
-      session_date: sleep.sessionDate,
-      sleep_score: sleep.sleepScore,
-      total_duration_min: sleep.totalDurationMin,
-      efficiency_pct: sleep.efficiencyPct,
-      avg_hr: sleep.avgHr,
-      lowest_hr: sleep.lowestHr,
-      avg_spo2: sleep.avgSpo2,
-      stages: sleep.hypnogram,
-      flags: sleep.flags,
-      wearable_provider: wearableProvider,
-      bedtime_label: sleep.bedtimeLabel,
-      wake_time_label: sleep.wakeTimeLabel,
-      is_manual: false,
-    },
-    { onConflict: 'user_id,session_date' }
+  const fullPayload = serializeWearableSleepForSupabase(
+    sleep,
+    session.user.id,
+    wearableProvider
   );
 
+  let { error } = await supabase
+    .from('fitness_sleep_sessions')
+    .upsert(fullPayload, { onConflict: 'user_id,session_date' });
+
+  // Graceful fallback if extended overnight columns haven't been pushed to remote DB yet
+  if (
+    error &&
+    (error.message.includes('avg_hrv_ms') ||
+      error.message.includes('respiratory_rate') ||
+      error.message.includes('hr_dip_minute_offset') ||
+      error.message.includes('overnight_hr_curve') ||
+      error.message.includes('overnight_spo2_curve'))
+  ) {
+    const {
+      avg_hrv_ms: _hrv,
+      respiratory_rate: _resp,
+      hr_dip_minute_offset: _dip,
+      overnight_hr_curve: _hrCurve,
+      overnight_spo2_curve: _spo2Curve,
+      ...basePayload
+    } = fullPayload;
+    const retry = await supabase
+      .from('fitness_sleep_sessions')
+      .upsert(basePayload, { onConflict: 'user_id,session_date' });
+    error = retry.error;
+  }
+
   if (error) {
-    console.warn('[SomatraSync] Failed to upsert wearable fitness_sleep_sessions:', error.message);
+    console.error('[SomatraSync] Failed to upsert wearable fitness_sleep_sessions:', error);
   }
   return !error;
 }

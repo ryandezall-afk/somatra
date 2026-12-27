@@ -22,7 +22,12 @@ import type {
 import { computeHrZoneDistribution } from './workoutMetrics';
 import {
   fetchDailyWellnessFromSupabase,
+  fetchLatestHealthVitalsFromSupabase,
+  fetchWearableSleepSessionsFromSupabase,
   getLocalDailyWellness,
+  mergeDailyWellnessSnapshots,
+  mergeHealthVitalsSnapshots,
+  mergeSleepSessionTelemetry,
   saveLocalDailyWellness,
   syncDailyWellnessToSupabase,
   syncHealthVitalsToSupabase,
@@ -967,24 +972,32 @@ export async function syncHealthConnectData(options: {
       return emptyResult(IOS_HEALTHKIT_PERMISSIONS_HELP, true);
     }
 
-    // 1. Sleep sessions & stages → upsert into `fitness_sleep_sessions`
-    const sleepSessions = buildSleepSessionsFromSamples(
+    // 1. Sleep sessions & stages → merge non-destructively with cloud & upsert into `fitness_sleep_sessions`
+    const existingCloudSleepMap =
+      (await fetchWearableSleepSessionsFromSupabase(Math.max(days + 2, 14))) ?? {};
+    const localSleepSessions = buildSleepSessionsFromSamples(
       sleepSamples,
       hrSamples,
       spo2Samples,
       hrvSamples,
       respSamples
     );
-    const sortedSleepDates = Object.keys(sleepSessions).sort();
+    const sleepSessions: Record<string, SleepSessionTelemetry> = {};
+    const sortedSleepDates = Object.keys(localSleepSessions).sort();
     for (const dateKey of sortedSleepDates) {
-      await syncWearableSleepToSupabase(sleepSessions[dateKey], options.wearableProvider);
+      const mergedSleep =
+        mergeSleepSessionTelemetry(existingCloudSleepMap[dateKey], localSleepSessions[dateKey]) ??
+        localSleepSessions[dateKey];
+      sleepSessions[dateKey] = mergedSleep;
+      await syncWearableSleepToSupabase(mergedSleep, options.wearableProvider);
     }
     const latestSleep =
       sortedSleepDates.length > 0
         ? sleepSessions[sortedSleepDates[sortedSleepDates.length - 1]]
         : null;
 
-    // 2. Daily Vitals & Wellness → upsert into `fitness_health_vitals` & `fitness_daily_wellness`
+    // 2. Daily Vitals & Wellness → non-destructively merge & upsert into `fitness_health_vitals` & `fitness_daily_wellness`
+    const existingCloudVitals = await fetchLatestHealthVitalsFromSupabase();
     const dailyVitalsDates = new Set<string>();
     const hrByDate = new Map<string, number[]>();
     const rhrByDate = new Map<string, number[]>();
@@ -1111,21 +1124,27 @@ export async function syncHealthConnectData(options: {
           hrvTrend7d: hrvTrend7d.length >= 2 ? hrvTrend7d : hrvMs > 0 ? [hrvMs] : [],
         };
 
-        await syncHealthVitalsToSupabase(vitalsSnapshot, options.wearableProvider);
-        latestVitals = vitalsSnapshot;
+        const mergedVitals =
+          existingCloudVitals && existingCloudVitals.recordedDate === dateKey
+            ? mergeHealthVitalsSnapshots(existingCloudVitals, vitalsSnapshot) ?? vitalsSnapshot
+            : vitalsSnapshot;
+
+        await syncHealthVitalsToSupabase(mergedVitals, options.wearableProvider);
+        latestVitals = mergedVitals;
       }
 
       if (daySteps > 0 || dayHr.length > 0) {
         const existingRemote = await fetchDailyWellnessFromSupabase(dateKey);
         const existingLocal = getLocalDailyWellness(dateKey);
-        const base = existingRemote ?? existingLocal;
+        const base = mergeDailyWellnessSnapshots(existingLocal, existingRemote);
 
         const mergedSteps = Math.max(daySteps, base?.steps ?? 0);
+        const computedDistanceKm = Number((mergedSteps * 0.00076).toFixed(2));
         const wellnessSnapshot: DailyWellnessSnapshot = {
           wellnessDate: dateKey,
           steps: mergedSteps,
           stepGoal: base?.stepGoal ?? 10000,
-          distanceKm: Number((mergedSteps * 0.00076).toFixed(2)),
+          distanceKm: Math.max(base?.distanceKm ?? 0, computedDistanceKm),
           activeCalories: base?.activeCalories ?? 0,
           hydrationMl: base?.hydrationMl ?? 0,
           hydrationGoalMl: base?.hydrationGoalMl ?? 2500,
@@ -1135,7 +1154,10 @@ export async function syncHealthConnectData(options: {
           hrAlerts: base?.hrAlerts ?? [],
         };
 
-        await syncDailyWellnessToSupabase(wellnessSnapshot);
+        // Avoid pushing a zero-step local snapshot over an already-populated cloud row
+        if (daySteps > 0 || !existingRemote) {
+          await syncDailyWellnessToSupabase(wellnessSnapshot);
+        }
         wellnessDays += 1;
         if (dateKey === todayKey) {
           saveLocalDailyWellness(wellnessSnapshot);

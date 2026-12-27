@@ -123,6 +123,10 @@ import {
   HOME_METRICS_MAX,
   HOME_METRICS_MIN,
   loadCreatorProfileVideos,
+  mergeDailyWellnessSnapshots,
+  mergeHealthVitalsSnapshots,
+  mergeWearableSleepSessionMaps,
+  pickLatestWearableSleep,
   rekeyLocalWorkoutLogMeta,
   sanitizeHomeMetricsList,
   saveLocalDailyWellness,
@@ -780,8 +784,16 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [proPaywallOpen, setProPaywallOpen] = useState<boolean>(false);
   const [proPaywallFeatureLabel, setProPaywallFeatureLabel] = useState<string | null>(null);
 
-  // Strict rule: simulated wearable telemetry is ONLY active in Demo Mode or when a wearable is explicitly connected
-  const hasTelemetry = isDemoMode || isWearableConnected;
+  // Real cloud-synced wearable telemetry (from Android Health Connect or Apple Health on any
+  // device signed into this account) unlocks telemetry views even if the current device has
+  // no locally paired wearable. Simulated Demo data remains strictly gated on `isDemoMode`.
+  const hasCloudWearableTelemetry = Boolean(
+    !isDemoMode &&
+      (sleepTelemetry !== null ||
+        Object.keys(wearableSleepSessions).length > 0 ||
+        vitalsTelemetry !== null)
+  );
+  const hasTelemetry = isDemoMode || isWearableConnected || hasCloudWearableTelemetry;
 
   // Catalog & Filters
   const [rawVideos, setVideos] = useState<FitnessVideo[]>(STARTER_YOUTUBE_CATALOG);
@@ -850,10 +862,49 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   }, []);
 
+  // Non-destructively pulls latest cross-device cloud health records (sleep stages, vitals,
+  // daily wellness) from Supabase across ALL wearable providers for the signed-in user.
+  const refreshCloudHealthData = useCallback(async (): Promise<void> => {
+    const todayKey = getLocalDateKey();
+    const [remoteWellness, remoteWearableMap, remoteWearableSleep, remoteVitals] =
+      await Promise.all([
+        fetchDailyWellnessFromSupabase(todayKey),
+        fetchWearableSleepSessionsFromSupabase(28),
+        fetchLatestWearableSleepFromSupabase(),
+        fetchLatestHealthVitalsFromSupabase(),
+      ]);
+
+    if (remoteWellness) {
+      setDailyWellness((prev) => {
+        const merged = mergeDailyWellnessSnapshots(prev, remoteWellness) ?? remoteWellness;
+        saveLocalDailyWellness(merged);
+        return merged;
+      });
+    }
+    if (remoteWearableMap && Object.keys(remoteWearableMap).length > 0) {
+      setWearableSleepSessions((prev) => mergeWearableSleepSessionMaps(prev, remoteWearableMap));
+    }
+    if (remoteWearableSleep || (remoteWearableMap && Object.keys(remoteWearableMap).length > 0)) {
+      if (remoteWearableSleep) {
+        setWearableSleepSessions((prev) =>
+          mergeWearableSleepSessionMaps(prev, {
+            [remoteWearableSleep.sessionDate]: remoteWearableSleep,
+          })
+        );
+      }
+      setSleepTelemetry((prev) =>
+        pickLatestWearableSleep(prev, remoteWearableSleep, remoteWearableMap)
+      );
+    }
+    if (remoteVitals) {
+      setVitalsTelemetry((prev) => mergeHealthVitalsSnapshots(prev, remoteVitals));
+    }
+  }, []);
+
   // Hydrate authenticated user's real data from Supabase (never fake stats!)
   // Note: connected wearable state is hydrated authoritatively by `hydrateUserAccountState`
   // so it is never wiped on reload or sign-in.
-  const hydrateAuthenticatedUserData = useCallback(() => {
+  const hydrateAuthenticatedUserData = useCallback(async (): Promise<void> => {
     const todayKey = getLocalDateKey();
     setIsDemoMode(false);
     setSleepTelemetry(null);
@@ -894,12 +945,6 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setLastCompletedSummary(remoteLogs[0] ?? null);
       }
     });
-    void fetchDailyWellnessFromSupabase(todayKey).then((remoteWellness) => {
-      if (remoteWellness) {
-        setDailyWellness(remoteWellness);
-        saveLocalDailyWellness(remoteWellness);
-      }
-    });
     void fetchManualSleepLogFromSupabase(todayKey).then((remoteSleep) => {
       if (remoteSleep) {
         setManualSleepLog(remoteSleep);
@@ -915,27 +960,11 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
       }
     });
-    void fetchWearableSleepSessionsFromSupabase(28).then((remoteWearableMap) => {
-      if (remoteWearableMap && Object.keys(remoteWearableMap).length > 0) {
-        setWearableSleepSessions(remoteWearableMap);
-      }
-    });
-    void fetchLatestWearableSleepFromSupabase().then((remoteWearableSleep) => {
-      if (remoteWearableSleep) {
-        setSleepTelemetry(remoteWearableSleep);
-        setWearableSleepSessions((prev) => ({
-          ...prev,
-          [remoteWearableSleep.sessionDate]: remoteWearableSleep,
-        }));
-      }
-    });
-    void fetchLatestHealthVitalsFromSupabase().then((remoteVitals) => {
-      if (remoteVitals) {
-        setVitalsTelemetry(remoteVitals);
-      }
-    });
     void syncRemoteProEntitlementFromSupabase();
-  }, [createBlankDailyWellness]);
+
+    // Always hydrate cloud sleep sessions, vitals, and daily wellness first before any local sync runs
+    await refreshCloudHealthData();
+  }, [createBlankDailyWellness, refreshCloudHealthData]);
 
   const hydrateAndRouteAuthenticatedSession = useCallback(
     async (
@@ -981,7 +1010,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setBleSavedDeviceName(hydrated.integrations.bleHr.deviceName);
 
         hydratedUserIdRef.current = userId;
-        hydrateAuthenticatedUserData();
+        await hydrateAuthenticatedUserData();
 
         const targetScreen = resolvePostAuthTargetScreen(hydrated.onboarding.completed);
         if (shouldRoute) {
@@ -1041,6 +1070,9 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
               setIsWearableConnected(false);
               setIsBleSavedConnected(false);
               setBleSavedDeviceName(null);
+              setSleepTelemetry(null);
+              setWearableSleepSessions({});
+              setVitalsTelemetry(null);
               setCurrentScreen('01_welcome');
             }
           }
@@ -1082,13 +1114,56 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [session?.user?.id, session?.user?.user_metadata]);
 
-  // Refresh telemetry whenever Active Wearable or Demo/Connected mode changes.
+  // Refresh telemetry whenever Active Wearable, session, or Demo/Connected mode changes.
   // Strict separation: DemoWearableAdapter mock data is ONLY used in Demo Mode (`isDemoMode === true`).
-  // Signed-in users ONLY read real Supabase rows from `fitness_sleep_sessions` / `fitness_health_vitals`,
-  // and their real `dailyWellness` (steps, hydration, activeCalories) is never overwritten with demo numbers.
+  // Signed-in users ALWAYS hydrate real cross-device Supabase rows (without provider filtering or
+  // wiping cloud telemetry when the current device has no locally paired wearable).
   useEffect(() => {
     let cancelled = false;
     const todayKey = getLocalDateKey();
+
+    if (!isDemoMode) {
+      if (!session?.user?.id) {
+        setSleepTelemetry(null);
+        setWearableSleepSessions({});
+        setVitalsTelemetry(null);
+        setDailyWellness((prev) => prev ?? getLocalDailyWellness(todayKey) ?? createBlankDailyWellness(todayKey));
+        return;
+      }
+
+      void Promise.all([
+        fetchLatestWearableSleepFromSupabase(),
+        fetchWearableSleepSessionsFromSupabase(28),
+        fetchLatestHealthVitalsFromSupabase(),
+        fetchDailyWellnessFromSupabase(todayKey),
+      ]).then(([sleep, sleepMap, vitals, wellness]) => {
+        if (cancelled) return;
+        if (sleepMap && Object.keys(sleepMap).length > 0) {
+          setWearableSleepSessions((prev) => mergeWearableSleepSessionMaps(prev, sleepMap));
+        }
+        if (sleep) {
+          setWearableSleepSessions((prev) =>
+            mergeWearableSleepSessionMaps(prev, { [sleep.sessionDate]: sleep })
+          );
+        }
+        if (sleep || (sleepMap && Object.keys(sleepMap).length > 0)) {
+          setSleepTelemetry((prev) => pickLatestWearableSleep(prev, sleep, sleepMap));
+        }
+        if (vitals) {
+          setVitalsTelemetry((prev) => mergeHealthVitalsSnapshots(prev, vitals));
+        }
+        if (wellness) {
+          setDailyWellness((prev) => {
+            const merged = mergeDailyWellnessSnapshots(prev, wellness) ?? wellness;
+            saveLocalDailyWellness(merged);
+            return merged;
+          });
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
 
     if (!hasTelemetry) {
       setSleepTelemetry(null);
@@ -1096,24 +1171,6 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setVitalsTelemetry(null);
       setDailyWellness((prev) => prev ?? getLocalDailyWellness(todayKey) ?? createBlankDailyWellness(todayKey));
       return;
-    }
-
-    if (!isDemoMode) {
-      void Promise.all([
-        fetchLatestWearableSleepFromSupabase(activeWearableId),
-        fetchWearableSleepSessionsFromSupabase(28, activeWearableId),
-        fetchLatestHealthVitalsFromSupabase(activeWearableId),
-      ]).then(([sleep, sleepMap, vitals]) => {
-        if (cancelled) return;
-        setSleepTelemetry(sleep);
-        setWearableSleepSessions(
-          sleepMap ?? (sleep ? { [sleep.sessionDate]: sleep } : {})
-        );
-        setVitalsTelemetry(vitals);
-      });
-      return () => {
-        cancelled = true;
-      };
     }
 
     const provider = createWearableProvider(activeWearableId);
@@ -1142,7 +1199,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => {
       cancelled = true;
     };
-  }, [activeWearableId, hasTelemetry, isDemoMode, createBlankDailyWellness]);
+  }, [activeWearableId, isWearableConnected, isDemoMode, session?.user?.id, createBlankDailyWellness]);
 
   // Keep today's activeCalories in sync with real completed workouts for signed-in users
   useEffect(() => {
@@ -1408,6 +1465,9 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setIsWearableConnected(false);
     setIsBleSavedConnected(false);
     setBleSavedDeviceName(null);
+    setSleepTelemetry(null);
+    setWearableSleepSessions({});
+    setVitalsTelemetry(null);
     setIsDemoMode(true);
     setCurrentScreen('01_welcome');
   }, []);
@@ -1688,24 +1748,24 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
         if (res.synced) {
           if (Object.keys(res.sleepSessions).length > 0) {
-            setWearableSleepSessions((prev) => ({ ...prev, ...res.sleepSessions }));
+            setWearableSleepSessions((prev) =>
+              mergeWearableSleepSessionMaps(prev, res.sleepSessions)
+            );
           }
-          if (res.latestSleep) {
-            setSleepTelemetry(res.latestSleep);
+          if (res.latestSleep || Object.keys(res.sleepSessions).length > 0) {
+            setSleepTelemetry((prev) =>
+              pickLatestWearableSleep(prev, res.latestSleep, res.sleepSessions)
+            );
           }
           if (res.latestVitals) {
-            setVitalsTelemetry(res.latestVitals);
+            setVitalsTelemetry((prev) => mergeHealthVitalsSnapshots(prev, res.latestVitals));
           }
           if (res.todayWellness) {
-            setDailyWellness((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    steps: Math.max(prev.steps, res.todayWellness!.steps),
-                    distanceKm: Math.max(prev.distanceKm, res.todayWellness!.distanceKm),
-                  }
-                : res.todayWellness
-            );
+            setDailyWellness((prev) => {
+              const merged = mergeDailyWellnessSnapshots(prev, res.todayWellness) ?? res.todayWellness!;
+              saveLocalDailyWellness(merged);
+              return merged;
+            });
           }
           if (res.newWorkouts.length > 0) {
             setWorkoutLogs((prev) => {
@@ -1893,12 +1953,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const now = Date.now();
       tickActiveWorkoutFromWallClock(now);
 
-      if (
-        !isDemoMode &&
-        isWearableConnected &&
-        isNativeHealthPlatform() &&
-        !healthSyncingRef.current
-      ) {
+      if (!isDemoMode && session?.user?.id && !healthSyncingRef.current) {
         const lastSyncedMs = healthConnectLastSyncedAt ? Date.parse(healthConnectLastSyncedAt) : 0;
         const latestTouchMs = Math.max(
           Number.isFinite(lastSyncedMs) ? lastSyncedMs : 0,
@@ -1906,7 +1961,12 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         );
         if (now - latestTouchMs >= 60_000) {
           lastForegroundResyncMsRef.current = now;
-          void syncHealthConnect({ requestPermissionsIfNeeded: false });
+          // Hydrate latest cross-device cloud records from Supabase first, then sync native device
+          void refreshCloudHealthData().then(() => {
+            if (isWearableConnected && isNativeHealthPlatform()) {
+              void syncHealthConnect({ requestPermissionsIfNeeded: false });
+            }
+          });
         }
       }
     };
@@ -1954,8 +2014,10 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
     };
   }, [
     isDemoMode,
+    session?.user?.id,
     isWearableConnected,
     healthConnectLastSyncedAt,
+    refreshCloudHealthData,
     syncHealthConnect,
     tickActiveWorkoutFromWallClock,
   ]);
@@ -2013,10 +2075,77 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const hasSensor = useCallback(
     (capability: SensorCapabilityKey) => {
+      if (isDemoMode) {
+        return Boolean(WEARABLE_PROVIDERS_CATALOG[activeWearableId].capabilities[capability]);
+      }
+
+      // Real cloud-synced telemetry from another device unlocks the matching sensor views
+      // even when the current device has no locally paired wearable.
+      if (capability === 'sleepStages') {
+        if (
+          (sleepTelemetry && sleepTelemetry.hypnogram.length > 0) ||
+          Object.values(wearableSleepSessions).some((s) => s.hypnogram.length > 0)
+        ) {
+          return true;
+        }
+      } else if (capability === 'continuousHr') {
+        if (
+          (sleepTelemetry && (sleepTelemetry.avgHr > 0 || sleepTelemetry.lowestHr > 0)) ||
+          (vitalsTelemetry && vitalsTelemetry.restingHr > 0)
+        ) {
+          return true;
+        }
+      } else if (capability === 'hrv') {
+        if (
+          (vitalsTelemetry && vitalsTelemetry.hrvMs > 0) ||
+          (sleepTelemetry && (sleepTelemetry.avgHrvMs ?? 0) > 0)
+        ) {
+          return true;
+        }
+      } else if (capability === 'spo2') {
+        if (
+          (vitalsTelemetry && vitalsTelemetry.spo2Pct > 0) ||
+          (sleepTelemetry && sleepTelemetry.avgSpo2 > 0)
+        ) {
+          return true;
+        }
+      } else if (capability === 'respiratoryRate') {
+        if (
+          (vitalsTelemetry && vitalsTelemetry.respiratoryRate > 0) ||
+          (sleepTelemetry && (sleepTelemetry.respiratoryRate ?? 0) > 0)
+        ) {
+          return true;
+        }
+      } else if (capability === 'vo2Max') {
+        if (vitalsTelemetry && vitalsTelemetry.vo2Max > 0) {
+          return true;
+        }
+      } else if (capability === 'wristTemp') {
+        if (vitalsTelemetry && vitalsTelemetry.wristTempDeltaC !== 0) {
+          return true;
+        }
+      } else if (capability === 'stressEda') {
+        if (vitalsTelemetry && vitalsTelemetry.stressEdaScore > 0) {
+          return true;
+        }
+      } else if (capability === 'stepsAndCalories') {
+        if (dailyWellness && (dailyWellness.steps > 0 || dailyWellness.activeCalories > 0)) {
+          return true;
+        }
+      }
+
       if (!hasTelemetry) return false;
       return Boolean(WEARABLE_PROVIDERS_CATALOG[activeWearableId].capabilities[capability]);
     },
-    [activeWearableId, hasTelemetry]
+    [
+      isDemoMode,
+      activeWearableId,
+      hasTelemetry,
+      sleepTelemetry,
+      wearableSleepSessions,
+      vitalsTelemetry,
+      dailyWellness,
+    ]
   );
 
   const addHydrationMl = useCallback(

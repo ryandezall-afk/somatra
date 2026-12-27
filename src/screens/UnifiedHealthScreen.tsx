@@ -420,9 +420,14 @@ const HealthSleepSection: React.FC<{
   const todayKey = useMemo(() => getLocalDateKey(), []);
   const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey);
 
-  // Combine latest wearable sleep telemetry into the session map (strictly keyed by its real sessionDate)
+  // Combine latest wearable sleep telemetry into the session map (strictly keyed by its real sessionDate).
+  // Real cloud-synced wearable sessions hydrated from Supabase always render even if this device has no local wearable.
+  const hasEffectiveWearableData =
+    hasTelemetry ||
+    (!isDemoMode && (Boolean(sleepTelemetry) || Object.keys(wearableSleepSessions).length > 0));
+
   const effectiveWearableMap = useMemo(() => {
-    if (!hasTelemetry) return {};
+    if (!hasEffectiveWearableData) return {};
     const map: Record<string, typeof sleepTelemetry extends infer T ? NonNullable<T> : never> = {
       ...wearableSleepSessions,
     };
@@ -430,19 +435,24 @@ const HealthSleepSection: React.FC<{
       map[sleepTelemetry.sessionDate] = sleepTelemetry;
     }
     return map;
-  }, [hasTelemetry, wearableSleepSessions, sleepTelemetry]);
+  }, [hasEffectiveWearableData, wearableSleepSessions, sleepTelemetry]);
 
   const selectedNight = useMemo(
     () =>
-      resolveNightSleep(selectedDateKey, effectiveWearableMap, manualSleepLogs, hasTelemetry),
-    [selectedDateKey, effectiveWearableMap, manualSleepLogs, hasTelemetry]
+      resolveNightSleep(
+        selectedDateKey,
+        effectiveWearableMap,
+        manualSleepLogs,
+        hasEffectiveWearableData
+      ),
+    [selectedDateKey, effectiveWearableMap, manualSleepLogs, hasEffectiveWearableData]
   );
 
   const selectedWearable = selectedNight?.wearable ?? null;
   const hasWearableStages = Boolean(
     selectedWearable &&
-      hasSensor('sleepStages') &&
-      selectedWearable.hypnogram.length > 0
+      selectedWearable.hypnogram.length > 0 &&
+      (hasSensor('sleepStages') || !isDemoMode)
   );
 
   const sleepDebt = useMemo(
@@ -450,20 +460,22 @@ const HealthSleepSection: React.FC<{
       computeSleepDebt7d(
         effectiveWearableMap,
         manualSleepLogs,
-        hasTelemetry,
+        hasEffectiveWearableData,
         DEFAULT_SLEEP_GOAL_MIN
       ),
-    [effectiveWearableMap, manualSleepLogs, hasTelemetry]
+    [effectiveWearableMap, manualSleepLogs, hasEffectiveWearableData]
   );
 
   const circadian = useMemo(
-    () => computeCircadianConsistency(effectiveWearableMap, manualSleepLogs, hasTelemetry),
-    [effectiveWearableMap, manualSleepLogs, hasTelemetry]
+    () => computeCircadianConsistency(effectiveWearableMap, manualSleepLogs, hasEffectiveWearableData),
+    [effectiveWearableMap, manualSleepLogs, hasEffectiveWearableData]
   );
 
   // Real wearable biometrics for the selected night (never fabricated; manual-only stays null -> '—')
   const selectedVitalsForDate =
-    hasTelemetry && vitalsTelemetry && vitalsTelemetry.recordedDate === selectedDateKey
+    (hasEffectiveWearableData || (!isDemoMode && Boolean(vitalsTelemetry))) &&
+    vitalsTelemetry &&
+    vitalsTelemetry.recordedDate === selectedDateKey
       ? vitalsTelemetry
       : null;
 
@@ -550,16 +562,21 @@ const HealthSleepSection: React.FC<{
   }, [hasWearableStages, selectedWearable]);
 
   // Real wearable biometrics for the selected night (never fabricated; manual-only stays null -> '—')
+  // Cloud-synced metrics (`!isDemoMode`) are always rendered even if the current device has no local wearable.
   const overnightAvgHr =
-    selectedWearable && hasSensor('continuousHr') && selectedWearable.avgHr > 0
+    selectedWearable &&
+    (hasSensor('continuousHr') || !isDemoMode) &&
+    selectedWearable.avgHr > 0
       ? selectedWearable.avgHr
       : null;
   const overnightLowHr =
-    selectedWearable && hasSensor('continuousHr') && selectedWearable.lowestHr > 0
+    selectedWearable &&
+    (hasSensor('continuousHr') || !isDemoMode) &&
+    selectedWearable.lowestHr > 0
       ? selectedWearable.lowestHr
       : null;
   const overnightHrv =
-    selectedWearable && hasSensor('hrv')
+    selectedWearable && (hasSensor('hrv') || !isDemoMode)
       ? selectedWearable.avgHrvMs && selectedWearable.avgHrvMs > 0
         ? selectedWearable.avgHrvMs
         : selectedVitalsForDate && selectedVitalsForDate.hrvMs > 0
@@ -567,11 +584,11 @@ const HealthSleepSection: React.FC<{
           : null
       : null;
   const overnightSpo2 =
-    selectedWearable && hasSensor('spo2') && selectedWearable.avgSpo2 > 0
+    selectedWearable && (hasSensor('spo2') || !isDemoMode) && selectedWearable.avgSpo2 > 0
       ? selectedWearable.avgSpo2
       : null;
   const overnightRespRate =
-    selectedWearable && hasSensor('respiratoryRate')
+    selectedWearable && (hasSensor('respiratoryRate') || !isDemoMode)
       ? selectedWearable.respiratoryRate && selectedWearable.respiratoryRate > 0
         ? selectedWearable.respiratoryRate
         : selectedVitalsForDate && selectedVitalsForDate.respiratoryRate > 0
@@ -913,7 +930,7 @@ const HealthSleepSection: React.FC<{
               day.dateKey,
               effectiveWearableMap,
               manualSleepLogs,
-              hasTelemetry
+              hasEffectiveWearableData
             );
             const dayScore = resolved ? resolved.score : null;
             return (
@@ -1161,7 +1178,7 @@ const HealthVitalsSection: React.FC = () => {
   return (
     <div className="space-y-5">
       {/* 7-Biomarker Vitals Grid */}
-      {!hasTelemetry || !vitalsTelemetry ? (
+      {!vitalsTelemetry || (isDemoMode && !hasTelemetry) ? (
         <div className="space-y-3">
           {waitingForSync && (
             <div className="flex items-center gap-3 rounded-2xl border border-white/10 bg-[#11141B] px-4 py-3 text-xs text-slate-200">
@@ -1203,7 +1220,7 @@ const HealthVitalsSection: React.FC = () => {
         <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
           {/* 1. HRV */}
           <SensorCapabilityCard
-            unlocked={hasSensor('hrv')}
+            unlocked={hasSensor('hrv') || (!isDemoMode && vitalsTelemetry.hrvMs > 0)}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.hrv.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.hrv.compatibleDevices}
             className="p-4"
@@ -1229,7 +1246,7 @@ const HealthVitalsSection: React.FC = () => {
 
           {/* 2. SpO2 */}
           <SensorCapabilityCard
-            unlocked={hasSensor('spo2')}
+            unlocked={hasSensor('spo2') || (!isDemoMode && vitalsTelemetry.spo2Pct > 0)}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.spo2.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.spo2.compatibleDevices}
             className="p-4"
@@ -1246,7 +1263,7 @@ const HealthVitalsSection: React.FC = () => {
 
           {/* 3. Wrist Temp */}
           <SensorCapabilityCard
-            unlocked={hasSensor('wristTemp')}
+            unlocked={hasSensor('wristTemp') || (!isDemoMode && vitalsTelemetry.wristTempDeltaC !== 0)}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.wristTemp.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.wristTemp.compatibleDevices}
             className="p-4"
@@ -1264,7 +1281,7 @@ const HealthVitalsSection: React.FC = () => {
 
           {/* 4. VO2 Max */}
           <SensorCapabilityCard
-            unlocked={hasSensor('vo2Max')}
+            unlocked={hasSensor('vo2Max') || (!isDemoMode && vitalsTelemetry.vo2Max > 0)}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.vo2Max.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.vo2Max.compatibleDevices}
             className="p-4"
@@ -1282,7 +1299,7 @@ const HealthVitalsSection: React.FC = () => {
 
           {/* 5. Respiratory Rate */}
           <SensorCapabilityCard
-            unlocked={hasSensor('respiratoryRate')}
+            unlocked={hasSensor('respiratoryRate') || (!isDemoMode && vitalsTelemetry.respiratoryRate > 0)}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.respiratoryRate.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.respiratoryRate.compatibleDevices}
             className="p-4"
@@ -1300,7 +1317,7 @@ const HealthVitalsSection: React.FC = () => {
 
           {/* 6. Stress / cEDA */}
           <SensorCapabilityCard
-            unlocked={hasSensor('stressEda')}
+            unlocked={hasSensor('stressEda') || (!isDemoMode && vitalsTelemetry.stressEdaScore > 0)}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.stressEda.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.stressEda.compatibleDevices}
             className="p-4"
@@ -1317,7 +1334,7 @@ const HealthVitalsSection: React.FC = () => {
 
           {/* 7. ECG / AFib */}
           <SensorCapabilityCard
-            unlocked={hasSensor('ecgAfib')}
+            unlocked={hasSensor('ecgAfib') || (!isDemoMode && vitalsTelemetry.restingHr > 0)}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.ecgAfib.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.ecgAfib.compatibleDevices}
             className="p-4 sm:col-span-2 xl:col-span-3"

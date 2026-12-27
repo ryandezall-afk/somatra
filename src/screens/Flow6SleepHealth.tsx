@@ -90,7 +90,7 @@ const STAGE_Y_MAP: Record<SleepStageType, { row: number; color: string }> = {
  * WearableCapabilitySwitcher on Screens 21–23).
  */
 const ConnectedDeviceStatusBadge: React.FC = () => {
-  const { activeWearableId, navigateTo } = useSomatra();
+  const { activeWearableId, isWearableConnected, navigateTo } = useSomatra();
   const meta = WEARABLE_PROVIDERS_CATALOG[activeWearableId];
   const counts = countUnlockedCapabilities(activeWearableId);
   return (
@@ -104,10 +104,12 @@ const ConnectedDeviceStatusBadge: React.FC = () => {
         </div>
         <div>
           <p className="text-xs font-bold text-white">
-            {meta.name} · Connected
+            {isWearableConnected ? `${meta.name} · Connected` : 'Cloud Synced · Cross-Device'}
           </p>
           <p className="text-[11px] text-slate-400">
-            {meta.bridgeLabel} · {counts.unlocked}/{counts.total} sensors supported
+            {isWearableConnected
+              ? `${meta.bridgeLabel} · ${counts.unlocked}/${counts.total} sensors supported`
+              : 'Synced from your connected device via Supabase'}
           </p>
         </div>
       </div>
@@ -177,7 +179,7 @@ export const Screen21SleepOverview: React.FC = () => {
     globalThis.setTimeout(() => setSavedManualToast(false), 2000);
   };
 
-  if (!hasTelemetry || !sleepTelemetry) {
+  if (!sleepTelemetry || (isDemoMode && !hasTelemetry)) {
     const waitingForSync = !isDemoMode && isWearableConnected && !sleepTelemetry;
     const manualHrs = manualSleepLog ? Math.floor(manualSleepLog.totalDurationMin / 60) : null;
     const manualMins = manualSleepLog ? manualSleepLog.totalDurationMin % 60 : null;
@@ -378,6 +380,16 @@ export const Screen21SleepOverview: React.FC = () => {
     })
     .join(' ');
 
+  const hasCloudSleepStages = !isDemoMode && sleepTelemetry.hypnogram.length > 0;
+  const canShowSleepStages = hasSensor('sleepStages') || hasCloudSleepStages;
+  const canShowOvernightHr =
+    hasSensor('continuousHr') ||
+    (!isDemoMode && (sleepTelemetry.avgHr > 0 || sleepTelemetry.lowestHr > 0));
+  const canShowSpo2 = hasSensor('spo2') || (!isDemoMode && sleepTelemetry.avgSpo2 > 0);
+  const canShowHrv =
+    hasSensor('hrv') ||
+    (!isDemoMode && (sleepTelemetry.efficiencyPct > 0 || (sleepTelemetry.avgHrvMs ?? 0) > 0));
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -406,7 +418,7 @@ export const Screen21SleepOverview: React.FC = () => {
       {/* Sleep Score Ring + Overnight Vitals Summary */}
       <div className="grid gap-4 md:grid-cols-12 md:gap-5">
         <SensorCapabilityCard
-          unlocked={hasSensor('sleepStages')}
+          unlocked={canShowSleepStages || (!isDemoMode && sleepTelemetry.sleepScore > 0)}
           requiredSensorLabel={SENSOR_CAPABILITY_LABELS.sleepStages.label}
           compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.sleepStages.compatibleDevices}
           className="flex flex-col items-center justify-center rounded-3xl p-6 text-center md:col-span-5 lg:col-span-4"
@@ -436,7 +448,7 @@ export const Screen21SleepOverview: React.FC = () => {
           </div>
 
           <SensorCapabilityCard
-            unlocked={hasSensor('continuousHr')}
+            unlocked={canShowOvernightHr}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.continuousHr.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.continuousHr.compatibleDevices}
             className="p-4"
@@ -457,7 +469,7 @@ export const Screen21SleepOverview: React.FC = () => {
           </SensorCapabilityCard>
 
           <SensorCapabilityCard
-            unlocked={hasSensor('spo2')}
+            unlocked={canShowSpo2}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.spo2.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.spo2.compatibleDevices}
             className="p-4"
@@ -470,7 +482,7 @@ export const Screen21SleepOverview: React.FC = () => {
           </SensorCapabilityCard>
 
           <SensorCapabilityCard
-            unlocked={hasSensor('hrv')}
+            unlocked={canShowHrv}
             requiredSensorLabel={SENSOR_CAPABILITY_LABELS.hrv.label}
             compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.hrv.compatibleDevices}
             className="p-4"
@@ -486,7 +498,7 @@ export const Screen21SleepOverview: React.FC = () => {
 
       {/* Visual Sleep Stages Hypnogram (Awake, REM, Core, Deep) */}
       <SensorCapabilityCard
-        unlocked={hasSensor('sleepStages')}
+        unlocked={canShowSleepStages}
         requiredSensorLabel={SENSOR_CAPABILITY_LABELS.sleepStages.label}
         compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.sleepStages.compatibleDevices}
         className="p-5"
@@ -587,7 +599,7 @@ export const Screen22SleepReview: React.FC = () => {
   } = useSomatra();
   const hasPro = useEntitlement('pro');
 
-  if (!hasTelemetry || !sleepTelemetry) {
+  if (!sleepTelemetry || (isDemoMode && !hasTelemetry)) {
     const waitingForSync = !isDemoMode && isWearableConnected && !sleepTelemetry;
     return (
       <div className="space-y-5">
@@ -679,7 +691,7 @@ export const Screen22SleepReview: React.FC = () => {
           return (
             <StaggerItem key={flag.id}>
               <SensorCapabilityCard
-                unlocked={hasSensor(flag.requiredCapability)}
+                unlocked={hasSensor(flag.requiredCapability) || !isDemoMode}
                 requiredSensorLabel={capInfo.label}
                 compatibleDevicesHint={capInfo.compatibleDevices}
                 className="h-full p-5"
@@ -726,7 +738,11 @@ export const Screen22SleepReview: React.FC = () => {
       {/* Overnight HR Hammock & SpO2 Curves */}
       <div className="grid gap-4 md:grid-cols-2">
         <SensorCapabilityCard
-          unlocked={hasSensor('continuousHr')}
+          unlocked={
+            hasSensor('continuousHr') ||
+            (!isDemoMode &&
+              (sleepTelemetry.avgHr > 0 || sleepTelemetry.overnightHrCurve.length >= 2))
+          }
           requiredSensorLabel={SENSOR_CAPABILITY_LABELS.continuousHr.label}
           compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.continuousHr.compatibleDevices}
           className="p-5"
@@ -747,7 +763,11 @@ export const Screen22SleepReview: React.FC = () => {
         </SensorCapabilityCard>
 
         <SensorCapabilityCard
-          unlocked={hasSensor('spo2')}
+          unlocked={
+            hasSensor('spo2') ||
+            (!isDemoMode &&
+              (sleepTelemetry.avgSpo2 > 0 || sleepTelemetry.overnightSpo2Curve.length >= 2))
+          }
           requiredSensorLabel={SENSOR_CAPABILITY_LABELS.spo2.label}
           compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.spo2.compatibleDevices}
           className="p-5"
@@ -801,7 +821,7 @@ export const Screen23VitalsHub: React.FC = () => {
     navigateTo,
   } = useSomatra();
 
-  if (!hasTelemetry || !vitalsTelemetry) {
+  if (!vitalsTelemetry || (isDemoMode && !hasTelemetry)) {
     const waitingForSync = !isDemoMode && isWearableConnected && !vitalsTelemetry;
     const emptyVitals = [
       { label: 'Heart Rate Variability (HRV)', unit: 'ms' },
@@ -885,7 +905,7 @@ export const Screen23VitalsHub: React.FC = () => {
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-5 xl:grid-cols-3">
         {/* 1. HRV */}
         <SensorCapabilityCard
-          unlocked={hasSensor('hrv')}
+          unlocked={hasSensor('hrv') || (!isDemoMode && vitalsTelemetry.hrvMs > 0)}
           requiredSensorLabel={SENSOR_CAPABILITY_LABELS.hrv.label}
           compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.hrv.compatibleDevices}
           className="p-5"
@@ -911,7 +931,7 @@ export const Screen23VitalsHub: React.FC = () => {
 
         {/* 2. Blood Oxygen (SpO2) */}
         <SensorCapabilityCard
-          unlocked={hasSensor('spo2')}
+          unlocked={hasSensor('spo2') || (!isDemoMode && vitalsTelemetry.spo2Pct > 0)}
           requiredSensorLabel={SENSOR_CAPABILITY_LABELS.spo2.label}
           compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.spo2.compatibleDevices}
           className="p-5"
@@ -928,7 +948,7 @@ export const Screen23VitalsHub: React.FC = () => {
 
         {/* 3. Wrist / Skin Temperature */}
         <SensorCapabilityCard
-          unlocked={hasSensor('wristTemp')}
+          unlocked={hasSensor('wristTemp') || (!isDemoMode && vitalsTelemetry.wristTempDeltaC !== 0)}
           requiredSensorLabel={SENSOR_CAPABILITY_LABELS.wristTemp.label}
           compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.wristTemp.compatibleDevices}
           className="p-5"
@@ -946,7 +966,7 @@ export const Screen23VitalsHub: React.FC = () => {
 
         {/* 4. VO2 Max */}
         <SensorCapabilityCard
-          unlocked={hasSensor('vo2Max')}
+          unlocked={hasSensor('vo2Max') || (!isDemoMode && vitalsTelemetry.vo2Max > 0)}
           requiredSensorLabel={SENSOR_CAPABILITY_LABELS.vo2Max.label}
           compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.vo2Max.compatibleDevices}
           className="p-5"
@@ -964,7 +984,7 @@ export const Screen23VitalsHub: React.FC = () => {
 
         {/* 5. Respiratory Rate */}
         <SensorCapabilityCard
-          unlocked={hasSensor('respiratoryRate')}
+          unlocked={hasSensor('respiratoryRate') || (!isDemoMode && vitalsTelemetry.respiratoryRate > 0)}
           requiredSensorLabel={SENSOR_CAPABILITY_LABELS.respiratoryRate.label}
           compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.respiratoryRate.compatibleDevices}
           className="p-5"
@@ -982,7 +1002,7 @@ export const Screen23VitalsHub: React.FC = () => {
 
         {/* 6. Stress / cEDA (Unlocked on Fitbit!) */}
         <SensorCapabilityCard
-          unlocked={hasSensor('stressEda')}
+          unlocked={hasSensor('stressEda') || (!isDemoMode && vitalsTelemetry.stressEdaScore > 0)}
           requiredSensorLabel={SENSOR_CAPABILITY_LABELS.stressEda.label}
           compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.stressEda.compatibleDevices}
           className="p-5"
@@ -999,7 +1019,7 @@ export const Screen23VitalsHub: React.FC = () => {
 
         {/* 7. ECG / AFib Rhythm */}
         <SensorCapabilityCard
-          unlocked={hasSensor('ecgAfib')}
+          unlocked={hasSensor('ecgAfib') || (!isDemoMode && vitalsTelemetry.restingHr > 0)}
           requiredSensorLabel={SENSOR_CAPABILITY_LABELS.ecgAfib.label}
           compatibleDevicesHint={SENSOR_CAPABILITY_LABELS.ecgAfib.compatibleDevices}
           className="p-5 md:col-span-2 xl:col-span-3"

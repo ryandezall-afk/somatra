@@ -184,6 +184,7 @@ export const HomeMetricsGrid: React.FC<{ className?: string }> = ({ className = 
     dailyWellness,
     hasTelemetry,
     hasSensor,
+    isDemoMode,
     workoutLogs,
     navigateTo,
   } = useSomatra();
@@ -248,10 +249,14 @@ export const HomeMetricsGrid: React.FC<{ className?: string }> = ({ className = 
 
   const todayKey = useMemo(() => getLocalDateKey(), []);
 
-  // Unified 0–100 Sleep Score resolution (wearable or manual)
+  // Unified 0–100 Sleep Score resolution (wearable or manual — includes cloud-synced sleep even without local wearable)
+  const hasEffectiveWearableSleep =
+    hasTelemetry ||
+    (!isDemoMode && (Boolean(sleepTelemetry) || Object.keys(wearableSleepSessions).length > 0));
+
   const resolvedSleep = useMemo(() => {
     const wearableMap = { ...wearableSleepSessions };
-    if (hasTelemetry && sleepTelemetry && sleepTelemetry.sessionDate) {
+    if (hasEffectiveWearableSleep && sleepTelemetry && sleepTelemetry.sessionDate) {
       wearableMap[sleepTelemetry.sessionDate] = sleepTelemetry;
     }
     const manualMap = { ...manualSleepLogs };
@@ -259,7 +264,12 @@ export const HomeMetricsGrid: React.FC<{ className?: string }> = ({ className = 
       manualMap[manualSleepLog.sessionDate] = manualSleepLog;
     }
 
-    const todayResolved = resolveNightSleep(todayKey, wearableMap, manualMap, hasTelemetry);
+    const todayResolved = resolveNightSleep(
+      todayKey,
+      wearableMap,
+      manualMap,
+      hasEffectiveWearableSleep
+    );
     if (todayResolved) {
       return {
         score: todayResolved.score,
@@ -267,7 +277,7 @@ export const HomeMetricsGrid: React.FC<{ className?: string }> = ({ className = 
       };
     }
 
-    if (hasTelemetry && sleepTelemetry && sleepTelemetry.totalDurationMin > 0) {
+    if (hasEffectiveWearableSleep && sleepTelemetry && sleepTelemetry.totalDurationMin > 0) {
       return {
         score: Math.max(0, Math.min(100, Math.round(sleepTelemetry.sleepScore))),
         durationMin: sleepTelemetry.totalDurationMin,
@@ -285,7 +295,14 @@ export const HomeMetricsGrid: React.FC<{ className?: string }> = ({ className = 
     }
 
     return null;
-  }, [hasTelemetry, sleepTelemetry, wearableSleepSessions, manualSleepLog, manualSleepLogs, todayKey]);
+  }, [
+    hasEffectiveWearableSleep,
+    sleepTelemetry,
+    wearableSleepSessions,
+    manualSleepLog,
+    manualSleepLogs,
+    todayKey,
+  ]);
 
   const todayActiveCalories = useMemo(() => {
     if (hasTelemetry && dailyWellness) return dailyWellness.activeCalories;
@@ -315,7 +332,7 @@ export const HomeMetricsGrid: React.FC<{ className?: string }> = ({ className = 
         ? Math.round(vitalsTelemetry.restingHr)
         : null;
     const spo2Raw =
-      hasTelemetry && hasSensor('spo2')
+      (hasTelemetry || !isDemoMode) && (hasSensor('spo2') || !isDemoMode)
         ? vitalsTelemetry?.spo2Pct && vitalsTelemetry.spo2Pct > 0
           ? vitalsTelemetry.spo2Pct
           : sleepTelemetry?.avgSpo2 && sleepTelemetry.avgSpo2 > 0
@@ -459,6 +476,7 @@ export const HomeMetricsGrid: React.FC<{ className?: string }> = ({ className = 
     todayActiveMinutes,
     hasTelemetry,
     hasSensor,
+    isDemoMode,
     vitalsTelemetry,
     sleepTelemetry,
     dailyWellness,
