@@ -244,13 +244,18 @@ export const Screen01Welcome: React.FC = () => {
               ) : (
                 <>
                   <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-300">
+                    <label
+                      htmlFor="somatra-auth-email"
+                      className="mb-1 block text-[11px] font-semibold text-slate-300"
+                    >
                       Email
                     </label>
                     <input
+                      id="somatra-auth-email"
                       type="email"
+                      name="email"
                       inputMode="email"
-                      autoComplete="email"
+                      autoComplete="username"
                       autoCapitalize="none"
                       autoCorrect="off"
                       spellCheck={false}
@@ -263,12 +268,17 @@ export const Screen01Welcome: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-300">
+                    <label
+                      htmlFor="somatra-auth-password"
+                      className="mb-1 block text-[11px] font-semibold text-slate-300"
+                    >
                       Password
                     </label>
                     <div className="relative">
                       <input
+                        id="somatra-auth-password"
                         type={showPassword ? 'text' : 'password'}
+                        name="password"
                         autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
