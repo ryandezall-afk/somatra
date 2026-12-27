@@ -65,7 +65,10 @@ export const AddToSessionSheet: React.FC = () => {
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
             Your Sessions &amp; Playlists
           </p>
-          <div className="max-h-52 space-y-2 overflow-y-auto pr-1">
+          <div
+            style={{ touchAction: 'pan-y', WebkitOverflowScrolling: 'touch' }}
+            className="max-h-52 space-y-2 overflow-y-auto overscroll-contain touch-pan-y pr-1"
+          >
             {playlists.map((pl) => {
               const alreadyIn = pl.youtubeVideoIds.includes(addToSessionVideo.youtubeVideoId);
               const addedNow = justAddedId === pl.id;

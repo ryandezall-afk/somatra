@@ -268,7 +268,12 @@ export const WearablePicker: React.FC<WearablePickerProps> = ({
   if (scrollableList) {
     return (
       <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${className}`}>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5">{cards}</div>
+        <div
+          style={{ touchAction: 'pan-y', WebkitOverflowScrolling: 'touch' }}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y pr-0.5 pb-[max(24px,env(safe-area-inset-bottom,0px))]"
+        >
+          {cards}
+        </div>
       </div>
     );
   }

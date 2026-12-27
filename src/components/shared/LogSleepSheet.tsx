@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Calendar, Check, Clock, Moon, Star, X } from 'lucide-react';
 import type { ManualSleepLog, SleepTag } from '../../types/somatra';
@@ -8,6 +9,7 @@ import {
   SLEEP_QUICK_TAGS,
 } from '../../services/sleepAnalytics';
 import { SOMATRA_SPRING, TactileButton } from '../motion/MotionPrimitives';
+import { useAppScrollLock } from '../../lib/scrollLock';
 
 interface LogSleepSheetProps {
   open: boolean;
@@ -95,16 +97,15 @@ export const LogSleepSheet: React.FC<LogSleepSheetProps> = ({
     }
   };
 
+  useAppScrollLock(open);
+
   useEffect(() => {
     if (!open) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [open, onClose]);
@@ -131,11 +132,13 @@ export const LogSleepSheet: React.FC<LogSleepSheetProps> = ({
     onClose();
   };
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <AnimatePresence>
       {open && (
         <div
-          className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center sm:p-4"
+          className="fixed inset-0 z-[100] flex items-end justify-center pt-safe sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Log Sleep"
@@ -146,44 +149,56 @@ export const LogSleepSheet: React.FC<LogSleepSheetProps> = ({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={onClose}
-            className="fixed inset-0 bg-black/75 backdrop-blur-sm"
+            onTouchMove={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            style={{ touchAction: 'none' }}
+            className="fixed inset-0 touch-none bg-black/75 backdrop-blur-sm"
           />
 
           {/* Sheet Container */}
           <motion.div
-            ref={scrollContainerRef}
             initial={{ y: 40, opacity: 0, scale: 0.98 }}
             animate={{ y: 0, opacity: 1, scale: 1 }}
             exit={{ y: 40, opacity: 0, scale: 0.98 }}
             transition={SOMATRA_SPRING}
-            className="relative z-10 max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-white/12 bg-[#0D1017] p-5 shadow-2xl sm:rounded-3xl"
+            style={{ touchAction: 'auto' }}
+            className="pointer-events-auto relative z-10 flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-white/12 bg-[#0D1017] shadow-2xl sm:rounded-3xl"
           >
-            {/* Mobile Drag Handle */}
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/15 sm:hidden" />
+            {/* Fixed Header */}
+            <div className="shrink-0 px-5 pt-4 pb-3">
+              {/* Mobile Drag Handle */}
+              <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/15 sm:hidden" />
 
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#EF233C]/15 text-[#EF233C]">
-                  <Moon className="h-4.5 w-4.5" />
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#EF233C]/15 text-[#EF233C]">
+                    <Moon className="h-4.5 w-4.5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-extrabold text-white">Log Sleep</h2>
+                    <p className="text-[11px] text-slate-400">
+                      Manual entry · computes an estimated score
+                    </p>
+                  </div>
                 </div>
-                <div>
-                  <h2 className="text-base font-extrabold text-white">Log Sleep</h2>
-                  <p className="text-[11px] text-slate-400">
-                    Manual entry · computes an estimated score
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close sleep log sheet"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/8 text-slate-300 transition hover:bg-white/14 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close sleep log sheet"
-                className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/8 text-slate-300 transition hover:bg-white/14 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+            {/* Scrollable Body */}
+            <div
+              ref={scrollContainerRef}
+              style={{ touchAction: 'pan-y', WebkitOverflowScrolling: 'touch' }}
+              className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-5 pb-[max(24px,env(safe-area-inset-bottom,0px))]"
+            >
+            <form onSubmit={handleSubmit} className="mt-1 space-y-4">
               {/* Date */}
               <div>
                 <label
@@ -323,9 +338,11 @@ export const LogSleepSheet: React.FC<LogSleepSheetProps> = ({
                 Save Sleep Log
               </TactileButton>
             </form>
+            </div>
           </motion.div>
         </div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 };

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -21,6 +22,7 @@ import {
 import { getNativeHealthPlatformCopy, openExternalUrl } from '../../lib/platform';
 import { SomatraLogo } from '../SomatraLogo';
 import { SOMATRA_SPRING, TactileButton } from '../motion/MotionPrimitives';
+import { useAppScrollLock } from '../../lib/scrollLock';
 
 function buildProHighlights(healthPlatformShortName: string) {
   return [
@@ -78,6 +80,8 @@ export const SomatraProPaywallSheet: React.FC = () => {
   const proHighlights = buildProHighlights(healthCopy.shortName);
   const legalUrls = resolveLegalUrls();
 
+  useAppScrollLock(proPaywallOpen);
+
   useEffect(() => {
     if (proPaywallOpen) {
       setSelectedPkgId(annualDefault);
@@ -87,6 +91,15 @@ export const SomatraProPaywallSheet: React.FC = () => {
       setPrivacySheetOpen(false);
     }
   }, [proPaywallOpen, annualDefault]);
+
+  useEffect(() => {
+    if (!proPaywallOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeProPaywall();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [proPaywallOpen, closeProPaywall]);
 
   const selectedPlan =
     proOfferings.find((p) => p.identifier === selectedPkgId) ?? proOfferings[0];
@@ -125,11 +138,13 @@ export const SomatraProPaywallSheet: React.FC = () => {
     closeProPaywall();
   };
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <AnimatePresence>
       {proPaywallOpen && (
         <div
-          className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center sm:p-4"
+          className="fixed inset-0 z-[100] flex items-end justify-center pt-safe sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="somatra-pro-paywall-title"
@@ -140,7 +155,10 @@ export const SomatraProPaywallSheet: React.FC = () => {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={closeProPaywall}
-            className="fixed inset-0 bg-black/80 backdrop-blur-md"
+            onTouchMove={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            style={{ touchAction: 'none' }}
+            className="fixed inset-0 touch-none bg-black/80 backdrop-blur-md"
           />
 
           {/* Paywall Sheet */}
@@ -149,7 +167,8 @@ export const SomatraProPaywallSheet: React.FC = () => {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 32, scale: 0.98 }}
             transition={SOMATRA_SPRING}
-            className="relative z-10 flex max-h-[92dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-white/12 bg-[#0A0C10] shadow-[0_24px_80px_rgba(0,0,0,0.85)] sm:rounded-3xl"
+            style={{ touchAction: 'auto' }}
+            className="pointer-events-auto relative z-10 flex max-h-[92dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-white/12 bg-[#0A0C10] shadow-[0_24px_80px_rgba(0,0,0,0.85)] sm:rounded-3xl"
           >
             {/* Subtle top crimson radial accent */}
             <div
@@ -168,7 +187,10 @@ export const SomatraProPaywallSheet: React.FC = () => {
             </button>
 
             {/* Scrollable Body */}
-            <div className="relative z-10 flex-1 space-y-5 overflow-y-auto px-5 pb-6 pt-6">
+            <div
+              style={{ touchAction: 'pan-y', WebkitOverflowScrolling: 'touch' }}
+              className="relative z-10 flex-1 min-h-0 space-y-5 overflow-y-auto overscroll-contain touch-pan-y px-5 pt-6 pb-[max(24px,env(safe-area-inset-bottom,0px))]"
+            >
               {/* Header */}
               <div className="space-y-3 pr-8">
                 <div className="flex items-center gap-2.5">
@@ -404,6 +426,7 @@ export const SomatraProPaywallSheet: React.FC = () => {
           </motion.div>
         </div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 };

@@ -59,6 +59,13 @@
   .somatra-scroll-root {
     -webkit-overflow-scrolling: touch;
   }
+
+  .somatra-scroll-root[data-somatra-scroll-locked="true"] {
+    overflow: hidden !important;
+    pointer-events: none !important;
+    touch-action: none !important;
+    -webkit-overflow-scrolling: auto !important;
+  }
 }
 
 .font-mono-telemetry {

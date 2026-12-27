@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AnimatePresence,
   animate,
@@ -9,6 +10,7 @@ import {
   type Transition,
 } from 'motion/react';
 import { Lock, Sparkles, X } from 'lucide-react';
+import { useAppScrollLock } from '../../lib/scrollLock';
 
 /**
  * Somatra flagship spring physics (Apple Fitness+ / Oura / Whoop feel)
@@ -491,6 +493,14 @@ export const GlassBottomSheet: React.FC<{
   const backdropOpacity = useTransform(dragY, [0, 260], [1, 0.2]);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
+  // Disable Motion's container-level drag="y" on touch / iOS WKWebView devices so it
+  // never injects `touch-action: pan-x` or intercepts native vertical scrolling.
+  const isTouchDevice =
+    typeof window !== 'undefined' &&
+    (Boolean(window.matchMedia?.('(pointer: coarse)').matches) || 'ontouchstart' in window);
+
+  useAppScrollLock(open);
+
   useEffect(() => {
     if (!open) return;
     const el = scrollContainerRef.current;
@@ -501,45 +511,66 @@ export const GlassBottomSheet: React.FC<{
         el.scrollTop = 0;
       }
     }
-  }, [open]);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose]);
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <AnimatePresence>
       {open && (
-        <div className="fixed inset-0 z-[60] flex items-end justify-center pt-safe sm:items-center sm:p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={title}
+          className="fixed inset-0 z-[100] flex items-end justify-center pt-safe sm:items-center sm:p-4"
+        >
           <motion.div
-            style={{ opacity: backdropOpacity }}
+            style={{ opacity: backdropOpacity, touchAction: 'none' }}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={onClose}
-            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+            onTouchMove={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            className="fixed inset-0 touch-none bg-black/70 backdrop-blur-sm"
           />
 
           <motion.div
-            drag="y"
-            dragControls={dragControls}
+            drag={isTouchDevice ? undefined : 'y'}
+            dragControls={isTouchDevice ? undefined : dragControls}
             dragListener={false}
             dragConstraints={{ top: 0, bottom: 320 }}
             dragElastic={{ top: 0.05, bottom: 0.45 }}
-            style={{ y: dragY }}
-            onDragEnd={(_e, info) => {
-              if (info.offset.y > 110 || info.velocity.y > 550) {
-                onClose();
-              }
-            }}
+            style={{ y: dragY, touchAction: 'auto' }}
+            onDragEnd={
+              isTouchDevice
+                ? undefined
+                : (_e, info) => {
+                    if (info.offset.y > 110 || info.velocity.y > 550) {
+                      onClose();
+                    }
+                  }
+            }
             initial={{ y: '100%', opacity: 0.6 }}
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: '100%', opacity: 0 }}
             transition={SOMATRA_SPRING}
-            className={`relative z-10 flex w-full ${maxWidthClass} max-h-[85dvh] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl somatra-glass-strong p-5 pb-safe-sheet shadow-2xl`}
+            className={`pointer-events-auto relative z-10 flex w-full ${maxWidthClass} max-h-[85dvh] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl somatra-glass-strong px-5 pt-5 pb-0 shadow-2xl`}
           >
-            {/* Fixed Sheet Header + Drag Handle (drag starts only here so body scrolling is never hijacked) */}
-            <div
-              onPointerDown={(e) => dragControls.start(e)}
-              className="shrink-0 touch-none"
-            >
-              <div className="mx-auto mb-3.5 h-1.5 w-11 cursor-grab rounded-full bg-white/20 active:cursor-grabbing" />
+            {/* Fixed Sheet Header (touch-none strictly on the small top drag-handle pill) */}
+            <div className="shrink-0">
+              <div
+                onPointerDown={isTouchDevice ? undefined : (e) => dragControls.start(e)}
+                style={{ touchAction: 'none' }}
+                className="mx-auto mb-3.5 flex h-5 w-16 touch-none items-center justify-center"
+              >
+                <div className="h-1.5 w-11 cursor-grab rounded-full bg-white/20 active:cursor-grabbing" />
+              </div>
 
               <div className="mb-4 flex items-start justify-between gap-3">
                 <div className="min-w-0">
@@ -559,11 +590,14 @@ export const GlassBottomSheet: React.FC<{
             </div>
 
             {bodyScrollMode === 'custom' ? (
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden pb-[max(24px,env(safe-area-inset-bottom,0px))]">
+                {children}
+              </div>
             ) : (
               <div
                 ref={scrollContainerRef}
-                className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+                style={{ touchAction: 'pan-y', WebkitOverflowScrolling: 'touch' }}
+                className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y pb-[max(24px,env(safe-area-inset-bottom,0px))]"
               >
                 {children}
               </div>
@@ -571,7 +605,8 @@ export const GlassBottomSheet: React.FC<{
           </motion.div>
         </div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 };
 

@@ -1234,7 +1234,8 @@ const LiveWorkoutsView: React.FC<{ autoFocusSearch?: boolean }> = ({ autoFocusSe
           <div
             role="dialog"
             aria-label="Workout filters"
-            className="absolute right-0 top-full z-40 mt-2 max-h-[75vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl border border-white/10 bg-[#11141B] p-4 shadow-2xl"
+            style={{ touchAction: 'pan-y', WebkitOverflowScrolling: 'touch' }}
+            className="absolute right-0 top-full z-40 mt-2 max-h-[75vh] w-80 max-w-[calc(100vw-2rem)] overflow-y-auto overscroll-contain touch-pan-y rounded-2xl border border-white/10 bg-[#11141B] p-4 shadow-2xl"
           >
             <div className="space-y-4">
               {/* 1. Type */}
@@ -2472,7 +2473,10 @@ export const Screen26SessionDetail: React.FC = () => {
                 className="w-full rounded-xl border border-white/10 bg-[#07090E] py-2 pl-9 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-[#00F5A0] focus:outline-none"
               />
             </div>
-            <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+            <div
+              style={{ touchAction: 'pan-y', WebkitOverflowScrolling: 'touch' }}
+              className="max-h-56 space-y-1.5 overflow-y-auto overscroll-contain touch-pan-y pr-1"
+            >
               {pickerCandidates.map((v) => (
                 <div
                   key={v.youtubeVideoId}

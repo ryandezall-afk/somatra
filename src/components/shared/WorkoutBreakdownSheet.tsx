@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -24,6 +25,7 @@ import type {
   WorkoutLogVideoItem,
 } from '../../types/somatra';
 import { SOMATRA_SPRING, TactileButton } from '../motion/MotionPrimitives';
+import { useAppScrollLock } from '../../lib/scrollLock';
 
 interface WorkoutBreakdownSheetProps {
   log: WorkoutLogEntry | null;
@@ -162,11 +164,11 @@ export const WorkoutBreakdownSheet: React.FC<WorkoutBreakdownSheetProps> = ({ lo
     }
   }, [log?.id]);
 
-  // Close on Escape and lock background scroll while open
+  useAppScrollLock(Boolean(log));
+
+  // Close on Escape while open
   useEffect(() => {
     if (!log) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -175,7 +177,6 @@ export const WorkoutBreakdownSheet: React.FC<WorkoutBreakdownSheetProps> = ({ lo
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [log, onClose]);
@@ -280,14 +281,16 @@ export const WorkoutBreakdownSheet: React.FC<WorkoutBreakdownSheetProps> = ({ lo
     onClose();
   };
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <AnimatePresence>
       {log && resolvedContext && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Workout Breakdown"
-          className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center sm:p-4"
+          className="fixed inset-0 z-[100] flex items-end justify-center pt-safe sm:items-center sm:p-4"
         >
           {/* Backdrop */}
           <motion.div
@@ -295,7 +298,10 @@ export const WorkoutBreakdownSheet: React.FC<WorkoutBreakdownSheetProps> = ({ lo
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={onClose}
-            className="fixed inset-0 bg-black/75 backdrop-blur-md"
+            onTouchMove={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            style={{ touchAction: 'none' }}
+            className="fixed inset-0 touch-none bg-black/75 backdrop-blur-md"
           />
 
           {/* Sheet / Modal Surface */}
@@ -304,7 +310,8 @@ export const WorkoutBreakdownSheet: React.FC<WorkoutBreakdownSheetProps> = ({ lo
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: '100%', opacity: 0 }}
             transition={SOMATRA_SPRING}
-            className="relative z-10 flex max-h-[92dvh] w-full max-w-full flex-col overflow-hidden rounded-t-3xl border-t border-white/10 bg-[#0E1117] shadow-2xl sm:max-h-[88dvh] sm:max-w-xl sm:rounded-3xl sm:border"
+            style={{ touchAction: 'auto' }}
+            className="pointer-events-auto relative z-10 flex max-h-[92dvh] w-full max-w-full flex-col overflow-hidden rounded-t-3xl border-t border-white/10 bg-[#0E1117] shadow-2xl sm:max-h-[88dvh] sm:max-w-xl sm:rounded-3xl sm:border"
           >
             {/* Mobile Drag Handle */}
             <div className="flex shrink-0 justify-center pt-3 pb-1 sm:hidden">
@@ -345,7 +352,8 @@ export const WorkoutBreakdownSheet: React.FC<WorkoutBreakdownSheetProps> = ({ lo
             {/* Scrollable Body */}
             <div
               ref={scrollBodyRef}
-              className="min-h-0 flex-1 space-y-5 overflow-y-auto overflow-x-hidden px-5 py-4"
+              style={{ touchAction: 'pan-y', WebkitOverflowScrolling: 'touch' }}
+              className="flex-1 min-h-0 space-y-5 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y px-5 py-4"
             >
               {/* Source Card: Guided YouTube, Multi-Video Session, or Freestyle */}
               {resolvedContext.effectiveSourceType === 'freestyle' ? (
@@ -622,7 +630,7 @@ export const WorkoutBreakdownSheet: React.FC<WorkoutBreakdownSheetProps> = ({ lo
             </div>
 
             {/* Footer: Delete Entry with Confirmation */}
-            <div className="shrink-0 border-t border-white/8 bg-[#0A0C10]/80 px-5 py-3.5">
+            <div className="shrink-0 border-t border-white/8 bg-[#0A0C10]/80 px-5 pt-3.5 pb-[max(24px,env(safe-area-inset-bottom,0px))]">
               {confirmDeleteOpen ? (
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <p className="text-xs font-semibold text-slate-300">
@@ -663,6 +671,7 @@ export const WorkoutBreakdownSheet: React.FC<WorkoutBreakdownSheetProps> = ({ lo
           </motion.div>
         </div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 };

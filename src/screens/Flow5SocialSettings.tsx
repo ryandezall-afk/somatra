@@ -539,7 +539,10 @@ export const Screen17Playlists: React.FC = () => {
             <p className="mb-1.5 text-xs font-semibold text-slate-300">
               Pick videos ({newSelectedIds.length} selected):
             </p>
-            <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
+            <div
+              style={{ touchAction: 'pan-y', WebkitOverflowScrolling: 'touch' }}
+              className="max-h-52 space-y-1.5 overflow-y-auto overscroll-contain touch-pan-y pr-1"
+            >
               {videos.slice(0, 24).map((v) => {
                 const picked = newSelectedIds.includes(v.youtubeVideoId);
                 return (
