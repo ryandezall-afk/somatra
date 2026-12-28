@@ -136,9 +136,10 @@ private struct LiveSessionView: View {
                 Image(systemName: activeWorkout.symbolName)
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(activeWorkout.accentColor)
-                Text(activeWorkout.displayName.uppercased())
+                Text((workoutManager.customWorkoutTitle ?? activeWorkout.displayName).uppercased())
                     .font(.system(size: 11, weight: .heavy, design: .rounded))
                     .tracking(0.8)
+                    .lineLimit(1)
                     .foregroundStyle(.white.opacity(0.85))
                 Spacer()
                 if workoutManager.isPaused {
@@ -212,6 +213,14 @@ private struct LiveSessionView: View {
                 .padding(.vertical, 6)
                 .background(SomatraPalette.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            if let error = workoutManager.errorMessage {
+                Text(error)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(SomatraPalette.heartCrimson)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             Spacer(minLength: 2)
@@ -413,5 +422,5 @@ private func formatElapsed(_ seconds: TimeInterval) -> String {
 
 #Preview {
     ContentView()
-        .environmentObject(WorkoutManager())
+        .environmentObject(WorkoutManager.shared)
 }

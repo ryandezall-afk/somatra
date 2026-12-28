@@ -82,6 +82,29 @@ enum SomatraWorkoutType: String, CaseIterable, Identifiable, Sendable {
             return .indoor
         }
     }
+
+    static func from(hkActivityType: HKWorkoutActivityType) -> SomatraWorkoutType {
+        switch hkActivityType {
+        case .highIntensityIntervalTraining, .mixedCardio, .crossTraining, .boxing, .kickboxing:
+            return .hiit
+        case .traditionalStrengthTraining, .functionalStrengthTraining:
+            return .strength
+        case .yoga, .pilates, .mindAndBody:
+            return .yoga
+        case .flexibility, .cooldown, .preparationAndRecovery:
+            return .mobility
+        case .running:
+            return .run
+        case .walking, .hiking:
+            return .walk
+        case .cycling:
+            return .cycling
+        case .coreTraining:
+            return .core
+        default:
+            return .hiit
+        }
+    }
 }
 
 enum WatchSessionPhase: Equatable {
@@ -100,8 +123,11 @@ struct WorkoutSummary: Equatable {
 
 @MainActor
 final class WorkoutManager: NSObject, ObservableObject {
+    static let shared = WorkoutManager()
+
     @Published var phase: WatchSessionPhase = .picker
     @Published var selectedWorkout: SomatraWorkoutType?
+    @Published var customWorkoutTitle: String?
     @Published var heartRate: Double = 0
     @Published var averageHeartRate: Double = 0
     @Published var activeCalories: Double = 0
@@ -123,19 +149,24 @@ final class WorkoutManager: NSObject, ObservableObject {
 
     override init() {
         super.init()
-        activateWatchConnectivity()
+        ensureWatchConnectivityActivated()
     }
 
-    private func activateWatchConnectivity() {
+    private func ensureWatchConnectivityActivated() {
         guard WCSession.isSupported() else { return }
         let wcSession = WCSession.default
-        wcSession.delegate = self
-        wcSession.activate()
+        if wcSession.delegate !== self {
+            wcSession.delegate = self
+        }
+        if wcSession.activationState == .notActivated {
+            wcSession.activate()
+        }
     }
 
     func requestAuthorization() async -> Bool {
         guard HKHealthStore.isHealthDataAvailable() else {
-            errorMessage = "HealthKit is unavailable on this device."
+            errorMessage = "HealthKit is unavailable on this Apple Watch."
+            isAuthorized = false
             return false
         }
 
@@ -143,7 +174,8 @@ final class WorkoutManager: NSObject, ObservableObject {
             let heartRateType = HKObjectType.quantityType(forIdentifier: .heartRate),
             let activeEnergyType = HKObjectType.quantityType(forIdentifier: .activeEnergyBurned)
         else {
-            errorMessage = "Required HealthKit types are unavailable."
+            errorMessage = "Required HealthKit sensor types are unavailable."
+            isAuthorized = false
             return false
         }
 
@@ -168,23 +200,58 @@ final class WorkoutManager: NSObject, ObservableObject {
         }
     }
 
-    func startWorkout(_ workoutType: SomatraWorkoutType) {
+    func startWorkout(_ workoutType: SomatraWorkoutType, customTitle: String? = nil) {
+        let configuration = HKWorkoutConfiguration()
+        configuration.activityType = workoutType.hkActivityType
+        configuration.locationType = workoutType.locationType
+        startWorkoutSession(workoutType: workoutType, configuration: configuration, customTitle: customTitle)
+    }
+
+    /// Invoked automatically when the companion iPhone calls `HKHealthStore.startWatchApp(with:)`.
+    func startWorkout(from configuration: HKWorkoutConfiguration) {
+        let mappedType = SomatraWorkoutType.from(hkActivityType: configuration.activityType)
+        if phase == .active, session != nil {
+            if isPaused {
+                resumeWorkout()
+            }
+            sendTelemetryIfNeeded(force: true)
+            return
+        }
+        startWorkoutSession(workoutType: mappedType, configuration: configuration, customTitle: customWorkoutTitle)
+    }
+
+    private func startWorkoutSession(
+        workoutType: SomatraWorkoutType,
+        configuration: HKWorkoutConfiguration,
+        customTitle: String?
+    ) {
         guard !isStarting else { return }
+        guard HKHealthStore.isHealthDataAvailable() else {
+            errorMessage = "HealthKit is unavailable on this Apple Watch."
+            return
+        }
+
         isStarting = true
         errorMessage = nil
+        ensureWatchConnectivityActivated()
 
         Task { @MainActor in
             defer { self.isStarting = false }
 
+            // Always request HealthKit authorization BEFORE creating or starting HKWorkoutSession
             let authorized = await requestAuthorization()
             guard authorized else { return }
 
-            let configuration = HKWorkoutConfiguration()
-            configuration.activityType = workoutType.hkActivityType
-            configuration.locationType = workoutType.locationType
+            // Clean up any stale prior session safely before creating a new one
+            if let existingSession = self.session {
+                existingSession.end()
+                self.cleanupSession()
+            }
 
+            var createdSession: HKWorkoutSession?
             do {
                 let newSession = try HKWorkoutSession(healthStore: healthStore, configuration: configuration)
+                createdSession = newSession
                 let newBuilder = newSession.associatedWorkoutBuilder()
 
                 newSession.delegate = self
@@ -197,6 +264,7 @@ final class WorkoutManager: NSObject, ObservableObject {
                 self.session = newSession
                 self.builder = newBuilder
                 self.selectedWorkout = workoutType
+                self.customWorkoutTitle = customTitle
                 self.heartRate = 0
                 self.averageHeartRate = 0
                 self.activeCalories = 0
@@ -209,6 +277,7 @@ final class WorkoutManager: NSObject, ObservableObject {
                 let startDate = Date()
                 self.fallbackStartDate = startDate
 
+                newSession.prepare()
                 newSession.startActivity(with: startDate)
                 try await newBuilder.beginCollection(at: startDate)
 
@@ -217,28 +286,40 @@ final class WorkoutManager: NSObject, ObservableObject {
                 WKInterfaceDevice.current().play(.start)
                 self.sendTelemetryIfNeeded(force: true)
             } catch {
+                createdSession?.end()
                 self.errorMessage = "Could not start workout: \(error.localizedDescription)"
                 self.cleanupSession()
+                self.phase = .picker
             }
         }
     }
 
-    func togglePause() {
-        guard let session else { return }
-        if isPaused {
-            session.resume()
-            isPaused = false
-            WKInterfaceDevice.current().play(.start)
-        } else {
-            session.pause()
-            isPaused = true
-            WKInterfaceDevice.current().play(.stop)
-        }
+    func pauseWorkout() {
+        guard let session, !isPaused else { return }
+        session.pause()
+        isPaused = true
+        WKInterfaceDevice.current().play(.stop)
         sendTelemetryIfNeeded(force: true)
     }
 
+    func resumeWorkout() {
+        guard let session, isPaused else { return }
+        session.resume()
+        isPaused = false
+        WKInterfaceDevice.current().play(.start)
+        sendTelemetryIfNeeded(force: true)
+    }
+
+    func togglePause() {
+        if isPaused {
+            resumeWorkout()
+        } else {
+            pauseWorkout()
+        }
+    }
+
     func endWorkout() {
-        guard !isEnding else { return }
+        guard phase == .active, !isEnding else { return }
         isEnding = true
         stopElapsedTimer()
 
@@ -298,6 +379,7 @@ final class WorkoutManager: NSObject, ObservableObject {
         stopElapsedTimer()
         cleanupSession()
         selectedWorkout = nil
+        customWorkoutTitle = nil
         lastSummary = nil
         heartRate = 0
         averageHeartRate = 0
@@ -306,6 +388,23 @@ final class WorkoutManager: NSObject, ObservableObject {
         isPaused = false
         errorMessage = nil
         phase = .picker
+    }
+
+    private func handleRemoteCommand(_ payload: [String: Any]) {
+        if let title = payload["title"] as? String, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            customWorkoutTitle = title
+        }
+        guard let command = payload["command"] as? String else { return }
+        switch command {
+        case "pause":
+            pauseWorkout()
+        case "resume":
+            resumeWorkout()
+        case "end":
+            endWorkout()
+        default:
+            break
+        }
     }
 
     private func startElapsedTimer() {
@@ -361,6 +460,7 @@ final class WorkoutManager: NSObject, ObservableObject {
 
     private func sendTelemetryIfNeeded(force: Bool) {
         guard phase == .active, WCSession.isSupported() else { return }
+        ensureWatchConnectivityActivated()
         let wcSession = WCSession.default
         guard wcSession.activationState == .activated, wcSession.isReachable else { return }
 
@@ -380,7 +480,9 @@ final class WorkoutManager: NSObject, ObservableObject {
             "timestamp": Int(now.timeIntervalSince1970 * 1000),
         ]
 
-        wcSession.sendMessage(payload, replyHandler: nil, errorHandler: nil)
+        wcSession.sendMessage(payload, replyHandler: nil) { _ in
+            // Ignore transient reachability errors while screen locks or iPhone backgrounds
+        }
     }
 
     private func sendWorkoutEndedPayload(
@@ -390,6 +492,7 @@ final class WorkoutManager: NSObject, ObservableObject {
         activeKcal: Double
     ) {
         guard WCSession.isSupported() else { return }
+        ensureWatchConnectivityActivated()
         let wcSession = WCSession.default
         guard wcSession.activationState == .activated else { return }
 
@@ -407,7 +510,9 @@ final class WorkoutManager: NSObject, ObservableObject {
 
         // Immediate delivery when iPhone app is foreground & reachable
         if wcSession.isReachable {
-            wcSession.sendMessage(payload, replyHandler: nil, errorHandler: nil)
+            wcSession.sendMessage(payload, replyHandler: nil) { _ in
+                // transferUserInfo guarantees delivery even if sendMessage fails
+            }
         }
     }
 }
@@ -449,6 +554,9 @@ extension WorkoutManager: HKLiveWorkoutBuilderDelegate {
         _ workoutBuilder: HKLiveWorkoutBuilder,
         didCollectDataOf collectedTypes: Set<HKSampleType>
     ) {
+        let heartRateType = HKQuantityType.quantityType(forIdentifier: .heartRate)
+        let activeEnergyType = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned)
+
         var latestBpm: Double?
         var avgBpm: Double?
         var totalKcal: Double?
@@ -460,8 +568,7 @@ extension WorkoutManager: HKLiveWorkoutBuilderDelegate {
                 continue
             }
 
-            switch quantityType {
-            case HKQuantityType.quantityType(forIdentifier: .heartRate):
+            if let heartRateType, quantityType == heartRateType {
                 let unit = HKUnit.count().unitDivided(by: HKUnit.minute())
                 if let recent = statistics.mostRecentQuantity()?.doubleValue(for: unit) {
                     latestBpm = recent
@@ -469,12 +576,10 @@ extension WorkoutManager: HKLiveWorkoutBuilderDelegate {
                 if let avg = statistics.averageQuantity()?.doubleValue(for: unit) {
                     avgBpm = avg
                 }
-            case HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned):
+            } else if let activeEnergyType, quantityType == activeEnergyType {
                 if let sum = statistics.sumQuantity()?.doubleValue(for: .kilocalorie()) {
                     totalKcal = sum
                 }
-            default:
-                break
             }
         }
 
@@ -503,5 +608,17 @@ extension WorkoutManager: WCSessionDelegate {
         error: Error?
     ) {
         // Session ready for sendMessage / transferUserInfo
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        Task { @MainActor [weak self] in
+            self?.handleRemoteCommand(message)
+        }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        Task { @MainActor [weak self] in
+            self?.handleRemoteCommand(applicationContext)
+        }
     }
 }

@@ -36,6 +36,11 @@ public final class SomatraBridgeViewController: CAPBridgeViewController {
         return SomatraWKWebView(frame: frame, configuration: configuration)
     }
 
+    public override func capacitorDidLoad() {
+        super.capacitorDidLoad()
+        bridge?.registerPluginInstance(SomatraWatchPlugin())
+    }
+
     public override func viewDidLoad() {
         super.viewDidLoad()
         viewRespectsSystemMinimumLayoutMargins = false

@@ -20,7 +20,7 @@
     "preview": "vite preview --port=1424",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/services/wearableAdapter.test.ts src/services/entitlement.test.ts src/services/healthConnectService.test.ts src/services/userStatePersistence.test.ts src/services/youtubeCatalog.test.ts src/services/gamificationService.test.ts src/services/liveMetricsService.test.ts src/services/sleepAnalytics.test.ts src/services/videoTags.test.ts src/services/dailyBrief.test.ts src/lib/ecosystem.test.ts src/lib/scrollLock.test.ts src/utils/calendarDate.test.ts src/components/health/metricHistoryUtils.test.ts src/components/player/UniversalYouTubePlayer.test.tsx",
+    "test": "tsx --test src/services/wearableAdapter.test.ts src/services/entitlement.test.ts src/services/healthConnectService.test.ts src/services/userStatePersistence.test.ts src/services/youtubeCatalog.test.ts src/services/gamificationService.test.ts src/services/liveMetricsService.test.ts src/services/sleepAnalytics.test.ts src/services/videoTags.test.ts src/services/dailyBrief.test.ts src/lib/ecosystem.test.ts src/lib/scrollLock.test.ts src/lib/watchBridge.test.ts src/utils/calendarDate.test.ts src/components/health/metricHistoryUtils.test.ts src/components/player/UniversalYouTubePlayer.test.tsx",
     "tauri": "tauri",
     "tauri:linux": "tauri build --bundles deb,appimage"
   },

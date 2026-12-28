@@ -1,10 +1,12 @@
 import UIKit
 import Capacitor
+import HealthKit
 import WatchConnectivity
 
 final class WatchSessionBridge: NSObject, WCSessionDelegate {
     static let shared = WatchSessionBridge()
 
+    private let healthStore = HKHealthStore()
     private weak var bridgeViewController: CAPBridgeViewController?
     private var pendingWorkoutEndedPayload: [String: Any]?
 
@@ -18,7 +20,7 @@ final class WatchSessionBridge: NSObject, WCSessionDelegate {
         if session.delegate !== self {
             session.delegate = self
         }
-        if session.activationState != .activated {
+        if session.activationState == .notActivated {
             session.activate()
         }
     }
@@ -33,6 +35,136 @@ final class WatchSessionBridge: NSObject, WCSessionDelegate {
                 self?.forwardToWebView(payload: pending)
             }
         }
+    }
+
+    // MARK: - iPhone -> Apple Watch Workout Control
+
+    static func workoutConfiguration(for rawActivityType: String) -> HKWorkoutConfiguration {
+        let key = rawActivityType
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "_")
+
+        let configuration = HKWorkoutConfiguration()
+
+        if key.contains("treadmill") || key == "indoor_run" {
+            configuration.activityType = .running
+            configuration.locationType = .indoor
+        } else if key.contains("run") || key.contains("jog") {
+            configuration.activityType = .running
+            configuration.locationType = .outdoor
+        } else if key.contains("walk") || key.contains("hike") {
+            configuration.activityType = .walking
+            configuration.locationType = .outdoor
+        } else if key.contains("spin") || key == "indoor_cycle" || key == "indoor_cycling" {
+            configuration.activityType = .cycling
+            configuration.locationType = .indoor
+        } else if key.contains("cycl") || key.contains("bike") || key.contains("ride") {
+            configuration.activityType = .cycling
+            configuration.locationType = .outdoor
+        } else if key.contains("strength") || key.contains("weight") || key.contains("lift") || key.contains("upper") || key.contains("lower") {
+            configuration.activityType = .traditionalStrengthTraining
+            configuration.locationType = .indoor
+        } else if key.contains("yoga") || key.contains("pilates") || key.contains("meditation") || key.contains("mindful") {
+            configuration.activityType = .yoga
+            configuration.locationType = .indoor
+        } else if key.contains("mobility") || key.contains("stretch") || key.contains("flex") || key.contains("recovery") || key.contains("cooldown") || key.contains("warmup") {
+            configuration.activityType = .flexibility
+            configuration.locationType = .indoor
+        } else if key.contains("core") || key.contains("abs") {
+            configuration.activityType = .coreTraining
+            configuration.locationType = .indoor
+        } else {
+            // HIIT, Cardio, Boxing, Conditioning, Full Body, or unknown category
+            configuration.activityType = .highIntensityIntervalTraining
+            configuration.locationType = .indoor
+        }
+
+        return configuration
+    }
+
+    func startWatchWorkout(
+        activityType: String,
+        title: String?,
+        completion: @escaping (_ launched: Bool, _ reason: String?) -> Void
+    ) {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            completion(false, "healthkit_unavailable")
+            return
+        }
+
+        activate()
+
+        if WCSession.isSupported() {
+            let wcSession = WCSession.default
+            if wcSession.activationState == .activated {
+                if !wcSession.isPaired {
+                    completion(false, "watch_not_paired")
+                    return
+                }
+                if !wcSession.isWatchAppInstalled {
+                    completion(false, "watch_app_not_installed")
+                    return
+                }
+            }
+        }
+
+        let configuration = Self.workoutConfiguration(for: activityType)
+        let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        healthStore.startWatchApp(with: configuration) { [weak self] success, error in
+            if success {
+                if let cleanTitle, !cleanTitle.isEmpty {
+                    self?.sendWatchPayload([
+                        "command": "start",
+                        "title": cleanTitle,
+                        "activityType": activityType,
+                        "timestamp": Int(Date().timeIntervalSince1970 * 1000),
+                    ])
+                }
+                completion(true, nil)
+                return
+            }
+
+            if let error {
+                CAPLog.print("[SomatraWatchBridge] startWatchApp skipped: \(error.localizedDescription)")
+                completion(false, error.localizedDescription)
+            } else {
+                completion(false, "watch_launch_unavailable")
+            }
+        }
+    }
+
+    @discardableResult
+    func sendCommandToWatch(_ command: String) -> Bool {
+        return sendWatchPayload([
+            "command": command,
+            "timestamp": Int(Date().timeIntervalSince1970 * 1000),
+        ])
+    }
+
+    @discardableResult
+    private func sendWatchPayload(_ payload: [String: Any]) -> Bool {
+        guard WCSession.isSupported() else { return false }
+        activate()
+        let wcSession = WCSession.default
+        guard wcSession.activationState == .activated, wcSession.isPaired else {
+            return false
+        }
+
+        if wcSession.isReachable {
+            wcSession.sendMessage(payload, replyHandler: nil) { error in
+                CAPLog.print("[SomatraWatchBridge] sendMessage error: \(error.localizedDescription)")
+            }
+        }
+
+        do {
+            try wcSession.updateApplicationContext(payload)
+        } catch {
+            // Non-fatal: live sendMessage handles foreground watch delivery
+        }
+
+        return true
     }
 
     // MARK: - WCSessionDelegate
@@ -112,6 +244,46 @@ final class WatchSessionBridge: NSObject, WCSessionDelegate {
             }
         }
         return result
+    }
+}
+
+@objc(SomatraWatchPlugin)
+public final class SomatraWatchPlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "SomatraWatchPlugin"
+    public let jsName = "SomatraWatch"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "startWatchWorkout", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "pauseWatchWorkout", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "resumeWatchWorkout", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "endWatchWorkout", returnType: CAPPluginReturnPromise),
+    ]
+
+    @objc func startWatchWorkout(_ call: CAPPluginCall) {
+        let activityType = call.getString("activityType") ?? "hiit"
+        let title = call.getString("title")
+
+        WatchSessionBridge.shared.startWatchWorkout(activityType: activityType, title: title) { launched, reason in
+            var result: [String: Any] = ["launched": launched]
+            if let reason {
+                result["reason"] = reason
+            }
+            call.resolve(result)
+        }
+    }
+
+    @objc func pauseWatchWorkout(_ call: CAPPluginCall) {
+        let sent = WatchSessionBridge.shared.sendCommandToWatch("pause")
+        call.resolve(["sent": sent])
+    }
+
+    @objc func resumeWatchWorkout(_ call: CAPPluginCall) {
+        let sent = WatchSessionBridge.shared.sendCommandToWatch("resume")
+        call.resolve(["sent": sent])
+    }
+
+    @objc func endWatchWorkout(_ call: CAPPluginCall) {
+        let sent = WatchSessionBridge.shared.sendCommandToWatch("end")
+        call.resolve(["sent": sent])
     }
 }
 

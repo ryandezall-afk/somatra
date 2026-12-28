@@ -33,6 +33,12 @@ import {
 } from '../services/liveMetricsService';
 import { getNativeHealthPlatformCopy, isNativeCapacitorApp } from '../lib/platform';
 import {
+  endWatchWorkout,
+  pauseWatchWorkout,
+  resumeWatchWorkout,
+  startWatchWorkout,
+} from '../lib/watchBridge';
+import {
   FREESTYLE_ACTIVITIES,
   type FreestyleActivityOption,
 } from '../services/freestyleActivities';
@@ -154,6 +160,11 @@ export const TrackScreen: React.FC = () => {
       lastTickAtMsRef.current = now;
     }
     setIsPaused(nextPaused);
+    if (nextPaused) {
+      void pauseWatchWorkout();
+    } else {
+      void resumeWatchWorkout();
+    }
   }, []);
 
   const tickSessionFromWallClock = useCallback(
@@ -278,6 +289,10 @@ export const TrackScreen: React.FC = () => {
     setZoneSeconds(createEmptyZoneSeconds());
     setGpsSnapshot(INITIAL_GPS_SNAPSHOT);
     setSessionState('live');
+    void startWatchWorkout({
+      activityType: activity.id,
+      title: activity.label,
+    });
 
     void gpsTrackerRef.current?.stop();
     if (isOutdoorGpsActivity(activity.id)) {
@@ -324,6 +339,7 @@ export const TrackScreen: React.FC = () => {
   };
 
   const handleConfirmFinish = () => {
+    void endWatchWorkout();
     void gpsTrackerRef.current?.stop();
     const finalGps = gpsTrackerRef.current?.getSnapshot() ?? gpsSnapshot;
 

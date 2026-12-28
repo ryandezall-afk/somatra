@@ -34,6 +34,12 @@ import type {
   WorkoutLogEntry,
 } from '../types/somatra';
 import {
+  endWatchWorkout,
+  pauseWatchWorkout,
+  resumeWatchWorkout,
+  startWatchWorkout,
+} from '../lib/watchBridge';
+import {
   applyCustomSupabaseConfig,
   getCustomSupabaseConfig,
   getEcosystemClient,
@@ -2907,6 +2913,10 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
         hasUserSelectedEffort: false,
       });
       navigateTo('09_player');
+      void startWatchWorkout({
+        activityType: current.category,
+        title: sessionName ?? current.title,
+      });
     },
     [navigateTo, mergeVideos]
   );
@@ -3018,6 +3028,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (!prev) return prev;
       const nextPlaying = !prev.isPlaying;
       if (!nextPlaying) {
+        void pauseWatchWorkout();
         const pausedAtMs = prev.pausedAtMs ?? now;
         return {
           ...prev,
@@ -3038,6 +3049,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }),
         };
       }
+      void resumeWatchWorkout();
       const pausedDelta = prev.pausedAtMs ? Math.max(0, now - prev.pausedAtMs) : 0;
       const totalPausedMs = (prev.totalPausedMs ?? 0) + pausedDelta;
       const videoTotalPausedMs = (prev.videoTotalPausedMs ?? prev.totalPausedMs ?? 0) + pausedDelta;
@@ -3054,6 +3066,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const openPauseOverlay = useCallback(() => {
+    void pauseWatchWorkout();
     const now = Date.now();
     setActiveWorkout((prev) => {
       if (!prev) return prev;
@@ -3080,6 +3093,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const closePauseOverlay = useCallback(() => {
+    void resumeWatchWorkout();
     const now = Date.now();
     setActiveWorkout((prev) => {
       if (!prev) return prev;
@@ -3179,6 +3193,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const finishActiveWorkout = useCallback(
     (explicitRpe?: number) => {
+      void endWatchWorkout();
       const now = Date.now();
       const sessionToLog = activeWorkout;
       const targetVideo = sessionToLog?.video ?? selectedVideo;
@@ -3327,6 +3342,7 @@ export const SomatraProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const closeActiveWorkout = useCallback(() => {
+    void endWatchWorkout();
     setActiveWorkout(null);
   }, []);
 

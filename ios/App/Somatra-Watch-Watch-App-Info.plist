@@ -3,11 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Somatra Watch reads your live heart rate and active energy during workouts to stream BPM to your iPhone and calculate training intensity.</string>
+	<string>Somatra reads your live heart rate and active calories during workouts.</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>Somatra Watch saves your completed workouts and active calories to Apple Health so they count toward your Apple Fitness rings.</string>
-	<key>UIBackgroundModes</key>
-	<array/>
+	<string>Somatra saves your completed workouts to Apple Health.</string>
 	<key>WKBackgroundModes</key>
 	<array>
 		<string>workout-processing</string>

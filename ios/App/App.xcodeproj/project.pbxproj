@@ -452,6 +452,8 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Somatra-Watch-Watch-App-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Somatra Watch";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "Somatra reads your live heart rate and active calories during workouts.";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Somatra saves your completed workouts to Apple Health.";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.powerofsimple.somatra;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -499,6 +501,8 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Somatra-Watch-Watch-App-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Somatra Watch";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "Somatra reads your live heart rate and active calories during workouts.";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Somatra saves your completed workouts to Apple Health.";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.powerofsimple.somatra;
 				LD_RUNPATH_SEARCH_PATHS = (
