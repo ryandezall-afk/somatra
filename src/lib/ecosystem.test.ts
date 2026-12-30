@@ -87,6 +87,8 @@ test('formatAuthError surfaces actual Supabase auth messages with actionable gui
     { supabaseUrl: 'https://demo-project.supabase.co' }
   );
   assert.equal(invalidCreds.message, 'Invalid login credentials');
+  assert.equal(invalidCreds.code, 'invalid_credentials');
+  assert.equal(invalidCreds.status, 400);
   assert.match(invalidCreds.hint ?? '', /demo-project\.supabase\.co/);
 
   const unconfirmed = formatAuthError(new Error('Email not confirmed'));

@@ -158,8 +158,15 @@ export const Screen01Welcome: React.FC = () => {
           const res = await signUp(normalizedEmail, password);
           if (res.session) {
             await completeAuthenticatedSignIn(res.session);
+          } else if (res.isExistingAccount) {
+            setNotice(
+              'An account with this email already exists. Sign in below, or tap "Forgot password?" to reset it.'
+            );
+            setAuthMode('signin');
           } else {
-            setNotice('Account created! Confirm your email address, then sign in.');
+            setNotice(
+              'Account created, but no active session was returned yet. Check your inbox if email confirmation is enabled, or sign in below.'
+            );
             setAuthMode('signin');
           }
         } else {
@@ -169,7 +176,7 @@ export const Screen01Welcome: React.FC = () => {
           } else {
             setError({
               message: 'Sign-in did not return an active session.',
-              hint: 'Please confirm your email address or try signing in again.',
+              hint: 'Please try signing in again, or tap "Forgot password?" to reset your password.',
             });
           }
         }
@@ -407,6 +414,11 @@ export const Screen01Welcome: React.FC = () => {
                             className="rounded-xl bg-[#EF233C]/12 p-2.5 text-xs text-rose-100 ring-1 ring-[#EF233C]/35"
                           >
                             <p className="font-semibold text-rose-100">{resetError.message}</p>
+                            {resetError.code && (
+                              <p className="mt-0.5 font-mono-telemetry text-[10px] text-rose-200/75">
+                                Code: {resetError.code}
+                              </p>
+                            )}
                             {resetError.hint && (
                               <p className="mt-1 text-[11px] leading-relaxed text-rose-200/80">
                                 {resetError.hint}
@@ -446,6 +458,11 @@ export const Screen01Welcome: React.FC = () => {
                   className="rounded-xl bg-[#EF233C]/12 p-3 text-xs text-rose-100 ring-1 ring-[#EF233C]/35"
                 >
                   <p className="font-semibold text-rose-100">{error.message}</p>
+                  {error.code && (
+                    <p className="mt-0.5 font-mono-telemetry text-[10px] text-rose-200/75">
+                      Code: {error.code}
+                    </p>
+                  )}
                   {error.hint && (
                     <p className="mt-1 text-[11px] leading-relaxed text-rose-200/80">
                       {error.hint}

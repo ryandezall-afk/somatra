@@ -358,6 +358,8 @@ export async function resetToOfficialCloud(): Promise<void> {
 
 export interface FormattedAuthError {
   message: string;
+  code?: string;
+  status?: number;
   hint?: string;
 }
 
@@ -399,16 +401,26 @@ export function formatAuthError(
   ];
   const rawMessage = rawCandidates.find((m) => m.trim().length > 0)?.trim() ?? '';
   const status = typeof errObj?.status === 'number' ? errObj.status : undefined;
-  const code = typeof errObj?.code === 'string' ? errObj.code.toLowerCase() : '';
+  const rawCode =
+    typeof errObj?.code === 'string' && errObj.code.trim().length > 0
+      ? errObj.code.trim()
+      : undefined;
+  const code = rawCode ? rawCode.toLowerCase() : '';
   const lower = rawMessage.toLowerCase();
   const host = extractSupabaseHost(options?.supabaseUrl);
 
   const displayMessage =
     rawMessage || (status ? `Authentication failed (HTTP ${status}).` : 'Authentication failed.');
 
+  const baseError: FormattedAuthError = {
+    message: displayMessage,
+    ...(rawCode ? { code: rawCode } : {}),
+    ...(status !== undefined ? { status } : {}),
+  };
+
   if (code === 'email_not_confirmed' || lower.includes('email not confirmed')) {
     return {
-      message: displayMessage,
+      ...baseError,
       hint: 'Check your inbox and confirm your email address before signing in.',
     };
   }
@@ -419,7 +431,7 @@ export function formatAuthError(
     lower.includes('invalid credentials')
   ) {
     return {
-      message: displayMessage,
+      ...baseError,
       hint: host
         ? `Double-check your email and password, or confirm this account exists on ${host}.`
         : 'Double-check your email and password and try again.',
@@ -441,14 +453,14 @@ export function formatAuthError(
 
   if (isServerOrNetworkError) {
     return {
-      message: displayMessage,
+      ...baseError,
       hint: host
         ? `Could not authenticate with ${host}. Check your connection or verify you are pointing to the right server.`
         : 'Could not reach the authentication server. Check your connection or server configuration.',
     };
   }
 
-  return { message: displayMessage };
+  return baseError;
 }
 
 export async function signIn(
@@ -475,7 +487,7 @@ export async function signUp(
   email: string,
   password: string,
   metadata?: { username?: string; avatar_url?: string }
-): Promise<{ session: Session | null; user: User | null }> {
+): Promise<{ session: Session | null; user: User | null; isExistingAccount: boolean }> {
   ensureEcosystemInitialized(false);
   const supabase = getEcosystemClient();
   if (!supabase) {
@@ -490,7 +502,13 @@ export async function signUp(
   if (error) {
     throw error;
   }
-  return { session: data.session, user: data.user };
+  const isExistingAccount = Boolean(
+    !data.session &&
+      data.user &&
+      Array.isArray(data.user.identities) &&
+      data.user.identities.length === 0
+  );
+  return { session: data.session, user: data.user, isExistingAccount };
 }
 
 export const SOMATRA_PASSWORD_RESET_REDIRECT_URL =
