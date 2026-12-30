@@ -27,6 +27,7 @@ import {
   isEcosystemConfigured,
   isSelfHostedCustomServerActive,
   normalizeAuthEmail,
+  requestPasswordReset,
   resolveActiveSupabaseCredentials,
   signIn,
   signUp,
@@ -67,9 +68,48 @@ export const Screen01Welcome: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormattedAuthError | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetError, setResetError] = useState<FormattedAuthError | null>(null);
+  const [resetSent, setResetSent] = useState(false);
 
   const isSelfHosted = isSelfHostedCustomServerActive();
   const configured = isEcosystemConfigured();
+
+  const handlePasswordReset = async () => {
+    setResetError(null);
+    setResetSent(false);
+
+    if (!configured) {
+      setResetError({
+        message: import.meta.env.DEV
+          ? 'Supabase is not configured in .env.local yet. Configure a server before requesting a password reset.'
+          : 'Cloud sync is temporarily unavailable. Please try again shortly.',
+      });
+      return;
+    }
+
+    const normalizedEmail = normalizeAuthEmail(resetEmail);
+    if (!normalizedEmail || !normalizedEmail.includes('@')) {
+      setResetError({ message: 'Enter a valid email address.' });
+      return;
+    }
+    if (normalizedEmail !== resetEmail) {
+      setResetEmail(normalizedEmail);
+    }
+
+    setResetBusy(true);
+    try {
+      await requestPasswordReset(normalizedEmail);
+      setResetSent(true);
+    } catch (err) {
+      const { supabaseUrl } = resolveActiveSupabaseCredentials();
+      setResetError(formatAuthError(err, { supabaseUrl, mode: 'reset' }));
+    } finally {
+      setResetBusy(false);
+    }
+  };
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -214,6 +254,9 @@ export const Screen01Welcome: React.FC = () => {
                     setAuthMode(tab.id);
                     setError(null);
                     setNotice(null);
+                    setResetOpen(false);
+                    setResetError(null);
+                    setResetSent(false);
                   }}
                   className={`min-h-[38px] rounded-lg py-1.5 text-xs font-bold transition ${
                     authMode === tab.id
@@ -299,6 +342,100 @@ export const Screen01Welcome: React.FC = () => {
                         )}
                       </button>
                     </div>
+                    {authMode === 'signin' && (
+                      <div className="mt-1.5 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetOpen((open) => {
+                              const next = !open;
+                              if (next) {
+                                setResetEmail(email);
+                                setResetError(null);
+                                setResetSent(false);
+                              }
+                              return next;
+                            });
+                          }}
+                          className="text-[11px] font-medium text-slate-400 transition hover:text-white"
+                        >
+                          {resetOpen ? 'Close reset' : 'Forgot password?'}
+                        </button>
+                      </div>
+                    )}
+                    {authMode === 'signin' && resetOpen && (
+                      <div className="mt-2.5 space-y-2.5 rounded-2xl border border-[#1E2430] bg-[#0A0C10]/90 p-3.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-white">Reset Password</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetOpen(false);
+                              setResetError(null);
+                              setResetSent(false);
+                            }}
+                            className="text-[11px] font-medium text-slate-400 transition hover:text-white"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-slate-400">
+                          Enter your account email and we&apos;ll send a link to set a new password.
+                        </p>
+                        <input
+                          id="somatra-reset-email"
+                          type="email"
+                          inputMode="email"
+                          autoComplete="email"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          value={resetEmail}
+                          onChange={(e) => setResetEmail(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handlePasswordReset();
+                            }
+                          }}
+                          placeholder="you@powerofsimple.com"
+                          className="w-full rounded-xl border border-[#1E2430] bg-[#10141D] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-white/40 focus:outline-none"
+                        />
+                        {resetError && (
+                          <div
+                            role="alert"
+                            className="rounded-xl bg-[#EF233C]/12 p-2.5 text-xs text-rose-100 ring-1 ring-[#EF233C]/35"
+                          >
+                            <p className="font-semibold text-rose-100">{resetError.message}</p>
+                            {resetError.hint && (
+                              <p className="mt-1 text-[11px] leading-relaxed text-rose-200/80">
+                                {resetError.hint}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                        {resetSent && (
+                          <div
+                            role="status"
+                            className="rounded-xl bg-emerald-500/15 p-2.5 text-xs text-emerald-200 ring-1 ring-emerald-500/30"
+                          >
+                            Check your email for a password reset link
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          disabled={resetBusy}
+                          onClick={() => void handlePasswordReset()}
+                          className="min-h-[38px] w-full rounded-xl bg-[#EF233C] px-3 py-2 text-xs font-bold text-white transition hover:bg-[#DC1D34] disabled:opacity-50"
+                        >
+                          {resetBusy
+                            ? 'Sending reset link...'
+                            : resetSent
+                              ? 'Resend Reset Link'
+                              : 'Send Reset Link'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </>
               )}

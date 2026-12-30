@@ -385,7 +385,7 @@ function extractSupabaseHost(supabaseUrl?: string): string | null {
  */
 export function formatAuthError(
   err: unknown,
-  options?: { supabaseUrl?: string; mode?: 'signin' | 'signup' | 'qr' }
+  options?: { supabaseUrl?: string; mode?: 'signin' | 'signup' | 'qr' | 'reset' }
 ): FormattedAuthError {
   const errObj =
     typeof err === 'object' && err !== null ? (err as Record<string, unknown>) : null;
@@ -491,6 +491,30 @@ export async function signUp(
     throw error;
   }
   return { session: data.session, user: data.user };
+}
+
+export const SOMATRA_PASSWORD_RESET_REDIRECT_URL =
+  'https://ryandezall-afk.github.io/somatra-site/reset-password.html';
+
+export async function requestPasswordReset(
+  email: string,
+  redirectTo: string = SOMATRA_PASSWORD_RESET_REDIRECT_URL
+): Promise<void> {
+  ensureEcosystemInitialized(false);
+  const supabase = getEcosystemClient();
+  if (!supabase) {
+    throw new Error('Supabase is not configured. Check your server configuration and try again.');
+  }
+  const normalizedEmail = normalizeAuthEmail(email);
+  if (!normalizedEmail) {
+    throw new Error('Enter your email address.');
+  }
+  const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
+    redirectTo,
+  });
+  if (error) {
+    throw error;
+  }
 }
 
 export function getCachedEcosystemAccessToken(): string | null {
