@@ -162,7 +162,7 @@ export const LogSleepSheet: React.FC<LogSleepSheetProps> = ({
             exit={{ y: 40, opacity: 0, scale: 0.98 }}
             transition={SOMATRA_SPRING}
             style={{ touchAction: 'auto' }}
-            className="pointer-events-auto relative z-10 flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-white/12 bg-[#0D1017] shadow-2xl sm:rounded-3xl"
+            className="pointer-events-auto relative z-10 flex max-h-[calc(100dvh-24px)] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-white/12 bg-[#0D1017] shadow-2xl sm:rounded-3xl"
           >
             {/* Fixed Header */}
             <div className="shrink-0 px-5 pt-4 pb-3">

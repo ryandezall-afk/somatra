@@ -560,7 +560,7 @@ export const GlassBottomSheet: React.FC<{
             animate={{ y: 0, opacity: 1 }}
             exit={{ y: '100%', opacity: 0 }}
             transition={SOMATRA_SPRING}
-            className={`pointer-events-auto relative z-10 flex w-full ${maxWidthClass} max-h-[85dvh] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl somatra-glass-strong px-5 pt-5 pb-0 shadow-2xl`}
+            className={`pointer-events-auto relative z-10 flex w-full ${maxWidthClass} max-h-[calc(100dvh-24px)] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl somatra-glass-strong px-5 pt-5 pb-0 shadow-2xl`}
           >
             {/* Fixed Sheet Header (touch-none strictly on the small top drag-handle pill) */}
             <div className="shrink-0">

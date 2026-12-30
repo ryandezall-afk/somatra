@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { LayoutGroup } from 'motion/react';
 import { SomatraProvider, useSomatra } from './state/SomatraContext';
 import { useIosViewportSync } from './lib/viewportSync';
+import { useKeyboardFocusHelper } from './lib/useKeyboardFocusHelper';
 import { SomatraLogo } from './components/SomatraLogo';
 import { SomatraSplash } from './components/SomatraSplash';
 import { ScreenTransition } from './components/motion/MotionPrimitives';
@@ -157,6 +158,7 @@ const ScreenRouter: React.FC = () => {
 
 export function App() {
   useIosViewportSync();
+  useKeyboardFocusHelper();
 
   return (
     <SomatraProvider>

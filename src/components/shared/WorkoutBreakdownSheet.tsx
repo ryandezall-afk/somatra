@@ -311,7 +311,7 @@ export const WorkoutBreakdownSheet: React.FC<WorkoutBreakdownSheetProps> = ({ lo
             exit={{ y: '100%', opacity: 0 }}
             transition={SOMATRA_SPRING}
             style={{ touchAction: 'auto' }}
-            className="pointer-events-auto relative z-10 flex max-h-[92dvh] w-full max-w-full flex-col overflow-hidden rounded-t-3xl border-t border-white/10 bg-[#0E1117] shadow-2xl sm:max-h-[88dvh] sm:max-w-xl sm:rounded-3xl sm:border"
+            className="pointer-events-auto relative z-10 flex max-h-[calc(100dvh-24px)] w-full max-w-full flex-col overflow-hidden rounded-t-3xl border-t border-white/10 bg-[#0E1117] shadow-2xl sm:max-w-xl sm:rounded-3xl sm:border"
           >
             {/* Mobile Drag Handle */}
             <div className="flex shrink-0 justify-center pt-3 pb-1 sm:hidden">

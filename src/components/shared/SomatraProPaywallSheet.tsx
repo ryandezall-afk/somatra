@@ -168,7 +168,7 @@ export const SomatraProPaywallSheet: React.FC = () => {
             exit={{ opacity: 0, y: 32, scale: 0.98 }}
             transition={SOMATRA_SPRING}
             style={{ touchAction: 'auto' }}
-            className="pointer-events-auto relative z-10 flex max-h-[92dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-white/12 bg-[#0A0C10] shadow-[0_24px_80px_rgba(0,0,0,0.85)] sm:rounded-3xl"
+            className="pointer-events-auto relative z-10 flex max-h-[calc(100dvh-24px)] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-white/12 bg-[#0A0C10] shadow-[0_24px_80px_rgba(0,0,0,0.85)] sm:rounded-3xl"
           >
             {/* Subtle top crimson radial accent */}
             <div

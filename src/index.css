@@ -27,6 +27,7 @@
     --safe-bottom: max(env(safe-area-inset-bottom, 0px), 0px);
     --safe-left: max(var(--native-safe-left, 0px), env(safe-area-inset-left, 0px), 0px);
     --safe-right: max(var(--native-safe-right, 0px), env(safe-area-inset-right, 0px), 0px);
+    --keyboard-height: 0px;
   }
 
   html,
@@ -236,6 +237,12 @@
 
 .mini-player-safe-bottom {
   bottom: calc(74px + var(--safe-bottom));
+}
+
+/* Hide fixed bottom nav bar & scrim while native software keyboard is open */
+body.keyboard-open .somatra-bottom-nav,
+body.keyboard-open .somatra-nav-bottom-blur {
+  display: none !important;
 }
 
 /* Tablet Landscape & Wide Side-by-Side Workout Player Grid */

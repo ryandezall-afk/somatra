@@ -323,7 +323,7 @@ export const AppShell: React.FC<{
         <nav
           aria-label="Primary navigation"
           data-somatra-fixed-bar="true"
-          className={`fixed bottom-0 left-0 right-0 z-50 ${
+          className={`somatra-bottom-nav fixed bottom-0 left-0 right-0 z-50 ${
             isIos
               ? 'pb-[max(8px,calc(env(safe-area-inset-bottom,0px)-10px))]'
               : 'pb-[max(8px,env(safe-area-inset-bottom,0px))]'
