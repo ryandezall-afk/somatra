@@ -165,7 +165,7 @@ export const Screen01Welcome: React.FC = () => {
             setAuthMode('signin');
           } else {
             setNotice(
-              'Account created, but no active session was returned yet. Check your inbox if email confirmation is enabled, or sign in below.'
+              'Account created, but no active session was returned yet. Please sign in below.'
             );
             setAuthMode('signin');
           }
