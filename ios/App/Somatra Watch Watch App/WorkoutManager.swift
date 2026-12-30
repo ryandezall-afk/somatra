@@ -133,6 +133,7 @@ final class WorkoutManager: NSObject, ObservableObject {
     @Published var activeCalories: Double = 0
     @Published var elapsedSeconds: TimeInterval = 0
     @Published var isPaused: Bool = false
+    @Published var isRunning: Bool = false
     @Published var isAuthorized: Bool = false
     @Published var isStarting: Bool = false
     @Published var isEnding: Bool = false
@@ -142,10 +143,28 @@ final class WorkoutManager: NSObject, ObservableObject {
     private let healthStore = HKHealthStore()
     private var session: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
+    private var isBuilderCollecting: Bool = false
     private var elapsedTimer: Timer?
     private var heartRateSamples: [Double] = []
     private var lastTelemetrySentAt: Date = .distantPast
     private var fallbackStartDate: Date?
+
+    private var typesToShare: Set<HKSampleType> {
+        [
+            HKObjectType.workoutType(),
+            HKQuantityType(.activeEnergyBurned),
+        ]
+    }
+
+    private var typesToRead: Set<HKObjectType> {
+        [
+            HKQuantityType(.heartRate),
+            HKQuantityType(.activeEnergyBurned),
+            HKQuantityType(.distanceWalkingRunning),
+            HKQuantityType(.distanceCycling),
+            HKObjectType.workoutType(),
+        ]
+    }
 
     override init() {
         super.init()
@@ -170,34 +189,23 @@ final class WorkoutManager: NSObject, ObservableObject {
             return false
         }
 
-        guard
-            let heartRateType = HKObjectType.quantityType(forIdentifier: .heartRate),
-            let activeEnergyType = HKObjectType.quantityType(forIdentifier: .activeEnergyBurned)
-        else {
-            errorMessage = "Required HealthKit sensor types are unavailable."
-            isAuthorized = false
-            return false
-        }
-
-        let typesToShare: Set<HKSampleType> = [
-            HKObjectType.workoutType(),
-            activeEnergyType,
-        ]
-        let typesToRead: Set<HKObjectType> = [
-            heartRateType,
-            activeEnergyType,
-        ]
-
         do {
             try await healthStore.requestAuthorization(toShare: typesToShare, read: typesToRead)
-            isAuthorized = true
-            errorMessage = nil
-            return true
         } catch {
             errorMessage = "HealthKit permission required: \(error.localizedDescription)"
             isAuthorized = false
             return false
         }
+
+        guard healthStore.authorizationStatus(for: .workoutType()) == .sharingAuthorized else {
+            errorMessage = "Enable Health access in Watch Settings → Health → Somatra"
+            isAuthorized = false
+            return false
+        }
+
+        isAuthorized = true
+        errorMessage = nil
+        return true
     }
 
     func startWorkout(_ workoutType: SomatraWorkoutType, customTitle: String? = nil) {
@@ -238,17 +246,31 @@ final class WorkoutManager: NSObject, ObservableObject {
         Task { @MainActor in
             defer { self.isStarting = false }
 
-            // Always request HealthKit authorization BEFORE creating or starting HKWorkoutSession
+            // 1. Await HealthKit authorization BEFORE creating HKWorkoutSession or HKLiveWorkoutBuilder
             let authorized = await requestAuthorization()
-            guard authorized else { return }
+            guard authorized else {
+                self.isRunning = false
+                return
+            }
 
-            // Clean up any stale prior session safely before creating a new one
+            // 2. Verify workout sharing authorization status before creating session/builder
+            guard healthStore.authorizationStatus(for: .workoutType()) == .sharingAuthorized else {
+                self.isAuthorized = false
+                self.isRunning = false
+                self.errorMessage = "Enable Health access in Watch Settings → Health → Somatra"
+                return
+            }
+
+            // 3. Always discard any prior session/builder so a fresh pair is created per workout
             if let existingSession = self.session {
-                existingSession.end()
+                if existingSession.state == .running || existingSession.state == .paused {
+                    existingSession.end()
+                }
                 self.cleanupSession()
             }
 
             var createdSession: HKWorkoutSession?
+            var didStartActivity = false
             do {
                 let newSession = try HKWorkoutSession(healthStore: healthStore, configuration: configuration)
                 createdSession = newSession
@@ -263,6 +285,7 @@ final class WorkoutManager: NSObject, ObservableObject {
 
                 self.session = newSession
                 self.builder = newBuilder
+                self.isBuilderCollecting = false
                 self.selectedWorkout = workoutType
                 self.customWorkoutTitle = customTitle
                 self.heartRate = 0
@@ -279,17 +302,28 @@ final class WorkoutManager: NSObject, ObservableObject {
 
                 newSession.prepare()
                 newSession.startActivity(with: startDate)
+                didStartActivity = true
                 try await newBuilder.beginCollection(at: startDate)
 
+                self.isBuilderCollecting = true
+                self.isRunning = true
                 self.phase = .active
                 self.startElapsedTimer()
                 WKInterfaceDevice.current().play(.start)
                 self.sendTelemetryIfNeeded(force: true)
             } catch {
-                createdSession?.end()
-                self.errorMessage = "Could not start workout: \(error.localizedDescription)"
+                if didStartActivity,
+                   let createdSession,
+                   createdSession.state == .running || createdSession.state == .paused {
+                    createdSession.end()
+                }
+                // Never call endCollection, finishWorkout, or discardWorkout on a failed builder
+                self.stopElapsedTimer()
                 self.cleanupSession()
+                self.isRunning = false
+                self.isPaused = false
                 self.phase = .picker
+                self.errorMessage = "Could not start workout: \(error.localizedDescription)"
             }
         }
     }
@@ -321,12 +355,13 @@ final class WorkoutManager: NSObject, ObservableObject {
     func endWorkout() {
         guard phase == .active, !isEnding else { return }
         isEnding = true
+        isRunning = false
         stopElapsedTimer()
 
         let finishedType = selectedWorkout ?? .hiit
         let endDate = Date()
         let activeSession = session
-        let activeBuilder = builder
+        let activeBuilder = isBuilderCollecting ? builder : nil
 
         if let activeBuilder {
             elapsedSeconds = max(elapsedSeconds, activeBuilder.elapsedTime)
@@ -336,7 +371,10 @@ final class WorkoutManager: NSObject, ObservableObject {
         let capturedAvgHr = resolvedAverageHeartRate()
         let capturedCalories = activeCalories
 
-        activeSession?.end()
+        if let activeSession,
+           activeSession.state == .running || activeSession.state == .paused {
+            activeSession.end()
+        }
 
         Task { @MainActor in
             var saved = false
@@ -430,6 +468,8 @@ final class WorkoutManager: NSObject, ObservableObject {
     private func cleanupSession() {
         session = nil
         builder = nil
+        isBuilderCollecting = false
+        isRunning = false
         fallbackStartDate = nil
     }
 
@@ -527,12 +567,16 @@ extension WorkoutManager: HKWorkoutSessionDelegate {
         date: Date
     ) {
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.session === workoutSession else { return }
             switch toState {
             case .paused:
                 self.isPaused = true
+                self.isRunning = true
             case .running:
                 self.isPaused = false
+                self.isRunning = true
+            case .ended, .stopped:
+                self.isRunning = false
             default:
                 break
             }
@@ -542,7 +586,12 @@ extension WorkoutManager: HKWorkoutSessionDelegate {
     nonisolated func workoutSession(_ workoutSession: HKWorkoutSession, didFailWithError error: Error) {
         let message = error.localizedDescription
         Task { @MainActor [weak self] in
-            self?.errorMessage = "Workout session error: \(message)"
+            guard let self else { return }
+            if self.session === workoutSession {
+                self.stopElapsedTimer()
+                self.cleanupSession()
+            }
+            self.errorMessage = "Workout session error: \(message)"
         }
     }
 }
