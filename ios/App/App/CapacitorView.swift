@@ -31,6 +31,15 @@ final class SomatraWKWebView: WKWebView {
 public final class SomatraBridgeViewController: CAPBridgeViewController {
     private var lastAppliedNativeLeft: CGFloat = -1
     private var lastAppliedNativeRight: CGFloat = -1
+    private var isKeyboardVisible = false
+    private var keyboardObservers: [NSObjectProtocol] = []
+
+    deinit {
+        for observer in keyboardObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        keyboardObservers.removeAll()
+    }
 
     public override func webView(with frame: CGRect, configuration: WKWebViewConfiguration) -> WKWebView {
         return SomatraWKWebView(frame: frame, configuration: configuration)
@@ -47,23 +56,72 @@ public final class SomatraBridgeViewController: CAPBridgeViewController {
         webView?.insetsLayoutMarginsFromSafeArea = false
         webView?.scrollView.insetsLayoutMarginsFromSafeArea = false
         webView?.scrollView.contentInsetAdjustmentBehavior = .never
+        registerKeyboardObservers()
+    }
+
+    private func registerKeyboardObservers() {
+        let center = NotificationCenter.default
+        let showObserver = center.addObserver(
+            forName: UIResponder.keyboardWillShowNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let self else { return }
+            let kbFrame = (notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+            let kbHeight = kbFrame.map { max(0, Int(round($0.height))) } ?? 320
+            self.isKeyboardVisible = kbHeight > 0
+            self.syncKeyboardCssState(heightPx: kbHeight)
+        }
+
+        let hideObserver = center.addObserver(
+            forName: UIResponder.keyboardWillHideNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.isKeyboardVisible = false
+            self.syncKeyboardCssState(heightPx: 0)
+        }
+
+        keyboardObservers = [showObserver, hideObserver]
+    }
+
+    private func syncKeyboardCssState(heightPx: Int) {
+        let openAction = heightPx > 0
+            ? "if (document.body) document.body.classList.add('keyboard-open');"
+            : "if (document.body) document.body.classList.remove('keyboard-open');"
+        let js = """
+        (function(){
+          var r = document.documentElement;
+          if (r) r.style.setProperty('--keyboard-height', '\(heightPx)px');
+          \(openAction)
+        })();
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        pinWebViewToFullWindowBounds()
+        if !isKeyboardVisible {
+            pinWebViewToFullWindowBounds()
+        }
         syncNativeSafeAreaCssVars(force: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            self?.pinWebViewToFullWindowBounds()
-            self?.syncNativeSafeAreaCssVars(force: true)
+            guard let self else { return }
+            if !self.isKeyboardVisible {
+                self.pinWebViewToFullWindowBounds()
+            }
+            self.syncNativeSafeAreaCssVars(force: true)
         }
     }
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        pinWebViewToFullWindowBounds()
+        if !isKeyboardVisible {
+            pinWebViewToFullWindowBounds()
+        }
         syncNativeSafeAreaCssVars(force: false)
-        if let scrollView = webView?.scrollView {
+        if !isKeyboardVisible, let scrollView = webView?.scrollView {
             if scrollView.contentInset != .zero {
                 scrollView.contentInset = .zero
             }
@@ -78,7 +136,9 @@ public final class SomatraBridgeViewController: CAPBridgeViewController {
 
     public override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
-        pinWebViewToFullWindowBounds()
+        if !isKeyboardVisible {
+            pinWebViewToFullWindowBounds()
+        }
         syncNativeSafeAreaCssVars(force: false)
     }
 

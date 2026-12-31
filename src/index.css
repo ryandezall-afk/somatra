@@ -245,6 +245,15 @@ body.keyboard-open .somatra-nav-bottom-blur {
   display: none !important;
 }
 
+/* Give the scroll root generous bottom clearance while the software keyboard is open */
+body.keyboard-open .somatra-scroll-root {
+  scroll-padding-bottom: calc(var(--keyboard-height, 320px) + 48px);
+}
+
+body.keyboard-open .somatra-scroll-root > main {
+  padding-bottom: calc(var(--keyboard-height, 320px) + 48px) !important;
+}
+
 /* Tablet Landscape & Wide Side-by-Side Workout Player Grid */
 .workout-player-grid {
   display: grid;
